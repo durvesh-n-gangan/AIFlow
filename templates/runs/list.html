@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Runs · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow">Operate</p>
+      <h1 class="title">Runs</h1>
+      <p class="subtitle">Every execution across all pipelines — live.</p>
+    </div>
+    <div class="actions">
+      <select id="f-status" style="width:160px">
+        <option value="">All statuses</option>
+        <option value="running">Running</option>
+        <option value="waiting">Waiting</option>
+        <option value="succeeded">Succeeded</option>
+        <option value="failed">Failed</option>
+        <option value="cancelled">Cancelled</option>
+      </select>
+    </div>
+  </div>
+  <div id="tbl"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  const box = document.getElementById("tbl");
+  const statusSel = document.getElementById("f-status");
+  const wfFilter = new URLSearchParams(location.search).get("workflow");
+  let timer = null;
+
+  if (wfFilter) {
+    const head = document.querySelector(".pagehead .actions");
+    head.insertBefore(el("a", { class: "btn sm ghost", href: "/runs/",
+      title: "Showing one pipeline — click to clear" }, "✕ pipeline filter"), head.firstChild);
+  }
+
+  async function load() {
+    let runs;
+    const params = new URLSearchParams();
+    if (statusSel.value) params.set("status", statusSel.value);
+    if (wfFilter) params.set("workflow", wfFilter);
+    const q = params.toString() ? "?" + params.toString() : "";
+    try { runs = await AF.api("/api/runs/" + q); }
+    catch (e) { AF.toast(e.message, true); return; }
+
+    if (!runs.length) {
+      box.innerHTML = "";
+      box.appendChild(el("div", { class: "empty" }, [
+        el("p", { class: "eyebrow" }, "No runs yet"),
+        el("p", {}, "Open a pipeline and hit Run — executions land here."),
+      ]));
+      return;
+    }
+    const table = el("table", { class: "tbl" }, [
+      el("thead", {}, el("tr", {}, [
+        el("th", {}, "Pipeline"), el("th", {}, "Status"), el("th", {}, "Mode"),
+        el("th", { style: "text-align:right" }, "Tokens"),
+        el("th", { style: "text-align:right" }, "Cost"),
+        el("th", { style: "text-align:right" }, "Duration"),
+        el("th", {}, "Started"),
+      ])),
+    ]);
+    const tbody = el("tbody", {});
+    runs.forEach(function (r) {
+      const tr = el("tr", { style: "cursor:pointer" }, [
+        el("td", {}, r.workflow_name || "—"),
+        el("td", {}, el("span", { class: "pill " + r.status }, r.status.replace("_", " "))),
+        el("td", {}, r.mode),
+        el("td", { class: "num" }, AF.fmtTokens((r.total_prompt_tokens || 0) + (r.total_completion_tokens || 0))),
+        el("td", { class: "num" }, AF.fmtCost(r.total_cost)),
+        el("td", { class: "num" }, AF.fmtDuration(r.duration)),
+        el("td", {}, AF.timeAgo(r.created_at)),
+      ]);
+      tr.addEventListener("click", function () { location.href = "/runs/" + r.id + "/"; });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    box.innerHTML = "";
+    box.appendChild(table);
+  }
+
+  statusSel.addEventListener("change", load);
+  function tick() { load(); timer = setTimeout(tick, 3000); }
+  tick();
+  window.addEventListener("pagehide", function () { clearTimeout(timer); });
+})();
+</script>
+{% endblock %}

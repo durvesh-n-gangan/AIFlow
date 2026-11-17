@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Pipelines · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow">Workspace</p>
+      <h1 class="title">Pipelines</h1>
+      <p class="subtitle">Visual AI workflows — build, run, deploy.</p>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btn-import">Import JSON</button>
+      <input type="file" id="import-file" accept=".json,application/json" style="display:none">
+      <button class="btn primary" id="btn-new">+ New pipeline</button>
+    </div>
+  </div>
+  <div id="list" class="cardgrid"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  const list = document.getElementById("list");
+
+  async function load() {
+    let wfs;
+    try { wfs = await AF.api("/api/workflows/"); }
+    catch (e) { AF.toast(e.message, true); return; }
+    list.innerHTML = "";
+    if (!wfs.length) {
+      list.appendChild(el("div", { class: "empty", style: "grid-column:1/-1" }, [
+        el("p", { class: "eyebrow" }, "Nothing here yet"),
+        el("p", {}, "Create a pipeline from scratch, or start from a template."),
+        el("a", { class: "btn", href: "/templates/" }, "Browse templates"),
+      ]));
+      return;
+    }
+    wfs.forEach(function (wf) {
+      const card = el("div", { class: "card click" }, [
+        el("h3", {}, wf.name),
+        el("div", { class: "meta" }, wf.node_count + " blocks · updated " + AF.timeAgo(wf.updated_at)),
+        wf.description ? el("p", { class: "desc" }, wf.description) : null,
+        el("div", { style: "display:flex;gap:6px;margin-top:12px" }, [
+          el("a", { class: "btn sm", href: "/pipelines/" + wf.uuid + "/edit/",
+            onclick: function (e) { e.stopPropagation(); } }, "Edit"),
+          el("a", { class: "btn sm", href: "/pipelines/" + wf.uuid + "/run/",
+            onclick: function (e) { e.stopPropagation(); } }, "Run"),
+          el("button", { class: "btn sm ghost", onclick: async function (e) {
+            e.stopPropagation();
+            const d = await AF.api("/api/workflows/" + wf.id + "/duplicate/", { method: "POST" });
+            AF.toast("Duplicated"); load();
+          } }, "Duplicate"),
+          el("button", { class: "btn sm danger", onclick: async function (e) {
+            e.stopPropagation();
+            if (!confirm("Delete “" + wf.name + "”? Runs are kept.")) return;
+            await AF.api("/api/workflows/" + wf.id + "/", { method: "DELETE" });
+            load();
+          } }, "✕"),
+        ]),
+      ]);
+      card.addEventListener("click", function () {
+        location.href = "/pipelines/" + wf.uuid + "/edit/";
+      });
+      list.appendChild(card);
+    });
+  }
+
+  function askPipelineName() {
+    return new Promise(function (resolve) {
+      const nameInput = el("input", {
+        type: "text", value: "Untitled pipeline", autofocus: "",
+        placeholder: "Pipeline name",
+      });
+      let settled = false;
+      function close(value) {
+        if (settled) return;
+        settled = true;
+        back.remove();
+        resolve(value);
+      }
+      const cancel = el("button", { class: "btn", type: "button" }, "Cancel");
+      const create = el("button", { class: "btn primary", type: "button" }, "Create pipeline");
+      const submit = function () {
+        const value = nameInput.value.trim();
+        if (!value) { nameInput.focus(); return; }
+        close(value);
+      };
+      cancel.addEventListener("click", function () { close(null); });
+      create.addEventListener("click", submit);
+      nameInput.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); submit(); }
+        if (e.key === "Escape") close(null);
+      });
+      const back = el("div", { class: "modal-back open" }, [
+        el("div", { class: "modal", role: "dialog", "aria-modal": "true" }, [
+          el("div", { class: "modal-head" }, [
+            el("p", { class: "eyebrow" }, "New pipeline"),
+            el("button", { class: "x", type: "button", "aria-label": "Close" }, "✕"),
+          ]),
+          el("div", { class: "modal-body" }, [
+            el("label", { class: "f" }, [el("span", {}, "Pipeline name"), nameInput]),
+          ]),
+          el("div", { class: "modal-foot" }, [cancel, create]),
+        ]),
+      ]);
+      back.querySelector(".x").addEventListener("click", function () { close(null); });
+      back.addEventListener("pointerdown", function (e) { if (e.target === back) close(null); });
+      document.body.appendChild(back);
+      nameInput.focus();
+    });
+  }
+
+  document.getElementById("btn-new").addEventListener("click", async function () {
+    const name = await askPipelineName();
+    if (name === null) return;
+    try {
+      const wf = await AF.api("/api/workflows/", { method: "POST",
+        json: { name: name || "Untitled pipeline" } });
+      location.href = "/pipelines/" + wf.uuid + "/edit/";
+    } catch (e) { AF.toast(e.message, true); }
+  });
+
+  const fileInput = document.getElementById("import-file");
+  document.getElementById("btn-import").addEventListener("click", function () { fileInput.click(); });
+  fileInput.addEventListener("change", function () {
+    const f = fileInput.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = async function () {
+      try {
+        const payload = JSON.parse(reader.result);
+        const wf = await AF.api("/api/workflows/import/", { method: "POST",
+          json: { payload: payload } });
+        AF.toast("Imported — wire your own credentials before running");
+        location.href = "/pipelines/" + wf.uuid + "/edit/";
+      } catch (e) { AF.toast("Import failed: " + e.message, true); }
+    };
+    reader.readAsText(f);
+    fileInput.value = "";
+  });
+
+  load();
+})();
+</script>
+{% endblock %}

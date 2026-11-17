@@ -1,0 +1,26 @@
+# AIFlow background worker (Huey). Installed by deploy/setup_vps.sh.
+#
+# Executes queued pipeline runs, document ingestion, and cron schedules.
+# Requires TASKS_EAGER=false in /opt/aiflow/.env (the setup script sets it).
+#
+#   sudo journalctl -u aiflow-worker -f
+
+[Unit]
+Description=AIFlow worker (huey)
+After=network.target
+
+[Service]
+User=aiflow
+Group=aiflow
+WorkingDirectory=/opt/aiflow
+ExecStart=/opt/aiflow/venv/bin/python manage.py run_huey
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/aiflow
+
+[Install]
+WantedBy=multi-user.target

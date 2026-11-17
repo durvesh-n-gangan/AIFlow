@@ -1,0 +1,9 @@
+Django>=5.0,<6.0
+djangorestframework>=3.15
+huey>=2.5
+cryptography>=42
+requests>=2.31
+numpy>=1.26
+pypdf>=4.0
+# optional: .docx ingestion
+# python-docx>=1.1

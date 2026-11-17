@@ -1,0 +1,33 @@
+# AIFlow web process (Gunicorn). Installed by deploy/setup_vps.sh.
+#
+#   sudo systemctl status aiflow        # health
+#   sudo journalctl -u aiflow -f        # logs
+#
+# --timeout must exceed SYNC_RUN_TIMEOUT (default 120s) because the public
+# API's ?sync=1 mode holds the request open while a pipeline runs.
+
+[Unit]
+Description=AIFlow web (gunicorn)
+After=network.target
+
+[Service]
+Type=notify
+User=aiflow
+Group=aiflow
+WorkingDirectory=/opt/aiflow
+ExecStart=/opt/aiflow/venv/bin/gunicorn config.wsgi:application \
+    --bind 127.0.0.1:8001 \
+    --workers 3 \
+    --timeout 180 \
+    --access-logfile - --error-logfile -
+Restart=always
+RestartSec=3
+
+# light sandboxing — keeps writes inside the app dir
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/aiflow
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,95 @@
+from datetime import timedelta
+
+from django.db.models import Count, Sum
+from django.db.models.functions import TruncDate
+from django.utils import timezone
+from rest_framework import serializers, viewsets
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+
+from .models import BudgetLimit, UsageRecord
+from .services import month_spend
+
+
+@api_view(["GET"])
+def summary(request):
+    """Aggregates for the usage dashboard. ?days=30 (1–365)."""
+    try:
+        days = max(1, min(365, int(request.query_params.get("days") or 30)))
+    except ValueError:
+        days = 30
+    since = timezone.now() - timedelta(days=days)
+    qs = UsageRecord.objects.filter(user=request.user, created_at__gte=since)
+
+    totals = qs.aggregate(
+        prompt=Sum("prompt_tokens"), completion=Sum("completion_tokens"),
+        cost=Sum("cost"), calls=Count("id"))
+
+    from execution.models import Run
+    run_count = Run.objects.filter(user=request.user, created_at__gte=since).count()
+
+    def rollup(field, limit=None):
+        rows = (qs.values(field)
+                  .annotate(cost=Sum("cost"), prompt=Sum("prompt_tokens"),
+                            completion=Sum("completion_tokens"), calls=Count("id"))
+                  .order_by("-cost"))
+        rows = list(rows[:limit] if limit else rows)
+        for r in rows:
+            r["label"] = r.pop(field) or "—"
+        return rows
+
+    by_day = list(
+        qs.annotate(day=TruncDate("created_at")).values("day")
+          .annotate(cost=Sum("cost"), prompt=Sum("prompt_tokens"),
+                    completion=Sum("completion_tokens"))
+          .order_by("day"))
+    for row in by_day:
+        row["day"] = row["day"].isoformat() if row["day"] else ""
+
+    return Response({
+        "days": days,
+        "totals": {
+            "prompt_tokens": totals["prompt"] or 0,
+            "completion_tokens": totals["completion"] or 0,
+            "cost": totals["cost"] or 0.0,
+            "calls": totals["calls"] or 0,
+            "runs": run_count,
+        },
+        "by_provider": rollup("provider"),
+        "by_model": rollup("model", limit=10),
+        "by_workflow": rollup("workflow__name", limit=10),
+        "by_day": by_day,
+    })
+
+
+class BudgetLimitSerializer(serializers.ModelSerializer):
+    workflow_name = serializers.CharField(source="workflow.name", read_only=True)
+    current_spend = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BudgetLimit
+        fields = ["id", "workflow", "workflow_name", "monthly_limit_usd",
+                  "current_spend", "created_at"]
+
+    def get_current_spend(self, obj):
+        return round(month_spend(obj.user, workflow=obj.workflow), 4)
+
+    def validate_monthly_limit_usd(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Limit must be positive.")
+        return value
+
+    def validate_workflow(self, value):
+        if value is not None and value.user_id != self.context["request"].user.id:
+            raise serializers.ValidationError("Not your workflow.")
+        return value
+
+
+class BudgetLimitViewSet(viewsets.ModelViewSet):
+    serializer_class = BudgetLimitSerializer
+
+    def get_queryset(self):
+        return BudgetLimit.objects.filter(user=self.request.user).select_related("workflow")
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)

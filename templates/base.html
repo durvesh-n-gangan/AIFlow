@@ -1,0 +1,43 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AIFlow{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%230B1220'/><circle cx='5' cy='8' r='2.4' fill='%23E8A33D'/><path d='M7.5 8h4' stroke='%237FB4FF' stroke-width='1.5'/><circle cx='12.4' cy='8' r='1.6' fill='%237FB4FF'/></svg>">
+</head>
+<body>
+{% block shell %}
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><b>AI</b>FLOW <span class="tick">v1</span></div>
+
+    <div class="nav-label">Build</div>
+    <a class="nav-link {% if request.resolver_match.url_name == 'home' or request.resolver_match.url_name == 'editor' %}active{% endif %}" href="{% url 'home' %}"><span class="ic">⌬</span> Pipelines</a>
+    <a class="nav-link {% if request.resolver_match.url_name == 'templates' %}active{% endif %}" href="{% url 'templates' %}"><span class="ic">⧉</span> Templates</a>
+    <a class="nav-link {% if request.resolver_match.url_name == 'knowledge' or request.resolver_match.url_name == 'kb-detail' %}active{% endif %}" href="{% url 'knowledge' %}"><span class="ic">⌸</span> Knowledge</a>
+
+    <div class="nav-label">Operate</div>
+    <a class="nav-link {% if request.resolver_match.url_name == 'runs' or request.resolver_match.url_name == 'run-detail' %}active{% endif %}" href="{% url 'runs' %}"><span class="ic">▶</span> Runs</a>
+    <a class="nav-link {% if request.resolver_match.url_name == 'usage' %}active{% endif %}" href="{% url 'usage' %}"><span class="ic">∑</span> Usage</a>
+
+    <div class="nav-label">Configure</div>
+    <a class="nav-link {% if request.resolver_match.url_name == 'credentials' %}active{% endif %}" href="{% url 'credentials' %}"><span class="ic">⚿</span> Credentials</a>
+    <a class="nav-link {% if request.resolver_match.url_name == 'settings' %}active{% endif %}" href="{% url 'settings' %}"><span class="ic">⚙</span> Settings</a>
+
+    <div class="spacer"></div>
+    <div class="userbox">
+      {{ request.user.username }} ·
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">log out</button></form>
+    </div>
+  </aside>
+  <div class="main">
+    {% block main %}{% endblock %}
+  </div>
+</div>
+{% endblock %}
+<script src="{% static 'js/api.js' %}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

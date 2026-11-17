@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% block title %}Knowledge base · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow"><a href="{% url 'knowledge' %}">Knowledge</a> /</p>
+      <h1 class="title" id="h-title">Loading…</h1>
+      <p class="subtitle" id="h-sub"></p>
+    </div>
+  </div>
+
+  <div class="cardgrid" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:22px">
+    <div class="card">
+      <p class="eyebrow">Upload file</p>
+      <input type="file" id="up-file">
+      <button class="btn sm" id="up-go" style="margin-top:10px">Ingest</button>
+    </div>
+    <div class="card">
+      <p class="eyebrow">Fetch URL</p>
+      <input type="url" id="url-in" placeholder="https://…">
+      <button class="btn sm" id="url-go" style="margin-top:10px">Ingest</button>
+    </div>
+    <div class="card">
+      <p class="eyebrow">Paste text</p>
+      <input type="text" id="txt-title" placeholder="Title">
+      <textarea id="txt-in" rows="2" placeholder="Paste anything…" style="margin-top:6px"></textarea>
+      <button class="btn sm" id="txt-go" style="margin-top:8px">Ingest</button>
+    </div>
+  </div>
+
+  <p class="eyebrow">Try a search</p>
+  <div style="display:flex;gap:8px;max-width:560px;margin-bottom:8px">
+    <input type="text" id="q" placeholder="Ask something covered by these documents…">
+    <button class="btn" id="q-go">Search</button>
+  </div>
+  <div id="hits" style="margin-bottom:26px"></div>
+
+  <p class="eyebrow">Documents</p>
+  <div id="docs"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  const KB_ID = "{{ kb_id }}";
+  let timer = null;
+
+  async function loadKb() {
+    try {
+      const kb = await AF.api("/api/kb/" + KB_ID + "/");
+      document.getElementById("h-title").textContent = kb.name;
+      document.getElementById("h-sub").textContent =
+        (kb.embedder === "api" ? "API embeddings (" + (kb.embed_model || "provider default") + ")"
+                               : "Built-in embeddings") +
+        " · dim " + kb.dim + " · chunks " + kb.chunk_size + "/" + kb.chunk_overlap;
+    } catch (e) { AF.toast(e.message, true); }
+  }
+
+  async function loadDocs() {
+    let docs;
+    try { docs = await AF.api("/api/kb/" + KB_ID + "/documents/"); }
+    catch (e) { return; }
+    const box = document.getElementById("docs");
+    if (!docs.length) {
+      box.innerHTML = "";
+      box.appendChild(el("div", { class: "empty" }, [
+        el("p", {}, "No documents — add a file, URL, or pasted text above."),
+      ]));
+      return;
+    }
+    const table = el("table", { class: "tbl" }, [
+      el("thead", {}, el("tr", {}, [
+        el("th", {}, "Title"), el("th", {}, "Source"), el("th", {}, "Status"),
+        el("th", { style: "text-align:right" }, "Chunks"), el("th", {}, "Added"), el("th", {}, ""),
+      ])),
+    ]);
+    const tbody = el("tbody", {});
+    let pending = false;
+    docs.forEach(function (d) {
+      if (d.status === "pending" || d.status === "processing") pending = true;
+      tbody.appendChild(el("tr", {}, [
+        el("td", {}, [el("span", {}, d.title || "—"),
+          d.error ? el("div", { style: "color:var(--red);font-size:11.5px" }, d.error) : null]),
+        el("td", {}, d.source_type),
+        el("td", {}, el("span", { class: "pill " + d.status }, d.status)),
+        el("td", { class: "num" }, String(d.chunk_count)),
+        el("td", {}, AF.timeAgo(d.created_at)),
+        el("td", { style: "text-align:right;white-space:nowrap" }, [
+          el("button", { class: "btn sm ghost", title: "Re-index", onclick: async function () {
+            await AF.api("/api/kb/" + KB_ID + "/documents/" + d.id + "/reindex/", { method: "POST" });
+            loadDocs();
+          } }, "↻"),
+          el("button", { class: "btn sm danger", onclick: async function () {
+            await AF.api("/api/kb/" + KB_ID + "/documents/" + d.id + "/", { method: "DELETE" });
+            loadDocs(); loadKb();
+          } }, "✕"),
+        ]),
+      ]));
+    });
+    table.appendChild(tbody);
+    box.innerHTML = "";
+    box.appendChild(table);
+    clearTimeout(timer);
+    if (pending) timer = setTimeout(function () { loadDocs(); loadKb(); }, 2000);
+  }
+
+  document.getElementById("up-go").addEventListener("click", async function () {
+    const f = document.getElementById("up-file").files[0];
+    if (!f) { AF.toast("Pick a file first", true); return; }
+    const fd = new FormData();
+    fd.append("file", f);
+    try {
+      await AF.api("/api/kb/" + KB_ID + "/documents/", { method: "POST", multipart: fd });
+      document.getElementById("up-file").value = "";
+      loadDocs();
+    } catch (e) { AF.toast(e.message, true); }
+  });
+
+  document.getElementById("url-go").addEventListener("click", async function () {
+    const url = document.getElementById("url-in").value.trim();
+    if (!url) return;
+    try {
+      await AF.api("/api/kb/" + KB_ID + "/documents/", { method: "POST", json: { url: url } });
+      document.getElementById("url-in").value = "";
+      loadDocs();
+    } catch (e) { AF.toast(e.message, true); }
+  });
+
+  document.getElementById("txt-go").addEventListener("click", async function () {
+    const text = document.getElementById("txt-in").value;
+    if (!text.trim()) return;
+    try {
+      await AF.api("/api/kb/" + KB_ID + "/documents/", { method: "POST",
+        json: { text: text, title: document.getElementById("txt-title").value } });
+      document.getElementById("txt-in").value = "";
+      document.getElementById("txt-title").value = "";
+      loadDocs();
+    } catch (e) { AF.toast(e.message, true); }
+  });
+
+  async function search() {
+    const q = document.getElementById("q").value.trim();
+    if (!q) return;
+    const hits = document.getElementById("hits");
+    hits.textContent = "Searching…";
+    try {
+      const res = await AF.api("/api/kb/" + KB_ID + "/search/?q=" + encodeURIComponent(q) + "&top_k=4");
+      hits.innerHTML = "";
+      if (!res.results.length) hits.appendChild(el("p", { class: "blockdesc" }, "No matches."));
+      res.results.forEach(function (h) {
+        hits.appendChild(el("div", { class: "card", style: "margin-bottom:8px" }, [
+          el("div", { class: "meta" }, h.document + " · score " + h.score.toFixed(3)),
+          el("p", { style: "margin:6px 0 0;font-size:12.5px;color:var(--muted)" },
+            h.text.slice(0, 420) + (h.text.length > 420 ? "…" : "")),
+        ]));
+      });
+    } catch (e) { hits.textContent = ""; AF.toast(e.message, true); }
+  }
+  document.getElementById("q-go").addEventListener("click", search);
+  document.getElementById("q").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") search();
+  });
+
+  loadKb(); loadDocs();
+  window.addEventListener("pagehide", function () { clearTimeout(timer); });
+})();
+</script>
+{% endblock %}

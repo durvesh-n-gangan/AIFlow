@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}Run · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow">Run</p>
+      <h1 class="title" id="h-title">Loading…</h1>
+      <p class="subtitle" id="h-sub"></p>
+    </div>
+    <div class="actions" id="h-actions"></div>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div id="approval"></div>
+  <div id="io"></div>
+  <p class="eyebrow" style="margin-top:24px">Steps</p>
+  <div id="steps"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  const RUN_ID = "{{ run_id }}";
+  const TERMINAL = { succeeded: 1, failed: 1, cancelled: 1 };
+  let timer = null;
+  const openSteps = {};   // step id → bool, preserved across polls
+
+  function stat(k, v) {
+    return el("div", { class: "stat-card" }, [
+      el("div", { class: "k" }, k), el("div", { class: "v", html: v }),
+    ]);
+  }
+
+  function render(run) {
+    document.getElementById("h-title").textContent = run.workflow_name || "Run " + run.id;
+    document.getElementById("h-sub").textContent =
+      "mode " + run.mode + (run.triggered_by ? " · " + run.triggered_by : "") +
+      " · started " + AF.timeAgo(run.created_at);
+
+    // header actions
+    const acts = document.getElementById("h-actions");
+    acts.innerHTML = "";
+    acts.appendChild(el("span", { class: "pill " + run.status }, run.status.replace("_", " ")));
+    if (!TERMINAL[run.status]) {
+      acts.appendChild(el("button", { class: "btn sm danger", onclick: async function () {
+        try { await AF.api("/api/runs/" + RUN_ID + "/cancel/", { method: "POST" }); poll(); }
+        catch (e) { AF.toast(e.message, true); }
+      } }, "Cancel"));
+    } else {
+      acts.appendChild(el("button", { class: "btn sm", onclick: async function () {
+        try {
+          const r = await AF.api("/api/runs/" + RUN_ID + "/rerun/", { method: "POST" });
+          location.href = "/runs/" + r.id + "/";
+        } catch (e) { AF.toast(e.message, true); }
+      } }, "↻ Re-run"));
+    }
+    if (run.workflow) {
+      acts.appendChild(el("a", { class: "btn sm ghost",
+        href: "/runs/?workflow=" + run.workflow }, "History"));
+    }
+
+    // stats
+    const stats = document.getElementById("stats");
+    stats.innerHTML = "";
+    stats.appendChild(stat("Tokens in", AF.fmtTokens(run.total_prompt_tokens)));
+    stats.appendChild(stat("Tokens out", AF.fmtTokens(run.total_completion_tokens)));
+    stats.appendChild(stat("Est. cost", AF.fmtCost(run.total_cost)));
+    stats.appendChild(stat("Duration", AF.fmtDuration(run.duration)));
+
+    // approval / budget card
+    const ap = document.getElementById("approval");
+    ap.innerHTML = "";
+    if (run.status === "waiting") {
+      (run.steps || []).filter(function (s) { return s.status === "waiting"; })
+        .forEach(function (s) { ap.appendChild(approvalCard(run, s)); });
+    }
+    if (run.status === "failed" && run.error) {
+      ap.appendChild(el("div", { class: "approvalcard", style: "border-color:#4b2630;background:#1c0f14" }, [
+        el("p", { class: "eyebrow", style: "color:var(--red)" }, "Run failed"),
+        el("pre", { class: "io" }, run.error),
+      ]));
+    }
+
+    // inputs / outputs
+    const io = document.getElementById("io");
+    io.innerHTML = "";
+    if (run.inputs && Object.keys(run.inputs).length) {
+      io.appendChild(el("p", { class: "iolabel" }, "Inputs"));
+      io.appendChild(el("pre", { class: "io" }, AF.jdump(run.inputs)));
+    }
+    if (run.outputs && Object.keys(run.outputs).length) {
+      io.appendChild(el("p", { class: "iolabel" }, "Outputs"));
+      io.appendChild(el("pre", { class: "io" }, AF.jdump(run.outputs)));
+    }
+
+    // steps
+    const stepsBox = document.getElementById("steps");
+    stepsBox.innerHTML = "";
+    (run.steps || []).forEach(function (s) {
+      const body = el("div", { class: "sbody" });
+      if (s.input && Object.keys(s.input).length) {
+        body.appendChild(el("p", { class: "iolabel" }, "Input"));
+        body.appendChild(el("pre", { class: "io" }, AF.jdump(s.input)));
+      }
+      if (s.output && Object.keys(s.output).length) {
+        body.appendChild(el("p", { class: "iolabel" }, "Output"));
+        body.appendChild(el("pre", { class: "io" }, AF.jdump(s.output)));
+      }
+      if (s.logs) {
+        body.appendChild(el("p", { class: "iolabel" }, "Logs"));
+        body.appendChild(el("pre", { class: "io" }, s.logs));
+      }
+      if (s.error) {
+        body.appendChild(el("p", { class: "iolabel", style: "color:var(--red)" }, "Error"));
+        body.appendChild(el("pre", { class: "io", style: "border-color:#4b2630" }, s.error));
+      }
+      const head = el("div", { class: "shead" }, [
+        el("span", { class: "pill " + s.status }, s.status),
+        el("span", { class: "sname" }, (s.name || s.node_type)),
+        el("span", { class: "smeta" },
+          (s.attempt > 1 ? "attempt " + s.attempt + " · " : "") +
+          AF.fmtTokens((s.prompt_tokens || 0) + (s.completion_tokens || 0)) + " tok · " +
+          AF.fmtCost(s.cost)),
+      ]);
+      const step = el("div", { class: "step" + (openSteps[s.id] ? " open" : "") }, [head, body]);
+      head.addEventListener("click", function () {
+        openSteps[s.id] = !openSteps[s.id];
+        step.classList.toggle("open", openSteps[s.id]);
+      });
+      stepsBox.appendChild(step);
+    });
+  }
+
+  function approvalCard(run, step) {
+    const isBudget = step.pause_kind === "budget";
+    const payload = step.pause_payload || {};
+    const card = el("div", { class: "approvalcard" });
+    card.appendChild(el("p", { class: "eyebrow" },
+      isBudget ? "Budget gate" : "Approval needed · " + (step.name || step.node_type)));
+    card.appendChild(el("p", { style: "margin:0 0 10px" },
+      payload.message || "This step is waiting for your decision."));
+
+    let valueArea = null;
+    if (!isBudget) {
+      const v = payload.value;
+      valueArea = el("textarea", { rows: 6 });
+      valueArea.value = typeof v === "string" ? v : AF.jdump(v === undefined ? "" : v);
+      if (!payload.allow_edit) valueArea.setAttribute("readonly", "");
+      card.appendChild(valueArea);
+    } else if (payload.limit !== undefined) {
+      card.appendChild(el("p", { class: "blockdesc" },
+        "Spent " + AF.fmtCost(payload.spend) + " of " + AF.fmtCost(payload.limit) +
+        " this month (" + (payload.scope || "account") + ")."));
+    }
+
+    async function decide(decision) {
+      const body = { step_id: step.id, decision: decision };
+      if (!isBudget && payload.allow_edit && valueArea) {
+        let v = valueArea.value;
+        try { v = JSON.parse(v); } catch (e) { /* plain text is fine */ }
+        body.value = v;
+      }
+      try {
+        await AF.api("/api/runs/" + RUN_ID + "/approve/", { method: "POST", json: body });
+        poll();
+      } catch (e) { AF.toast(e.message, true); }
+    }
+
+    card.appendChild(el("div", { style: "display:flex;gap:8px;margin-top:10px" }, [
+      el("button", { class: "btn primary sm", onclick: function () { decide("approve"); } },
+        isBudget ? "Approve & continue" : "Approve"),
+      el("button", { class: "btn danger sm", onclick: function () { decide("reject"); } }, "Reject"),
+    ]));
+    return card;
+  }
+
+  async function poll() {
+    clearTimeout(timer);
+    let run;
+    try { run = await AF.api("/api/runs/" + RUN_ID + "/"); }
+    catch (e) { timer = setTimeout(poll, 3000); return; }
+    render(run);
+    if (!TERMINAL[run.status]) timer = setTimeout(poll, 1500);
+  }
+
+  poll();
+  window.addEventListener("pagehide", function () { clearTimeout(timer); });
+})();
+</script>
+{% endblock %}

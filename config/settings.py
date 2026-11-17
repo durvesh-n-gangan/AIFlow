@@ -1,0 +1,199 @@
+"""AIFlow settings — single-user/small-scale defaults, Postgres-ready."""
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+DATA_DIR.mkdir(exist_ok=True)
+
+
+def _load_dotenv(path):
+    """Tiny .env loader (KEY=VALUE lines, # comments) — avoids a dependency."""
+    try:
+        for line in Path(path).read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    except FileNotFoundError:
+        pass
+
+
+_load_dotenv(BASE_DIR / ".env")
+
+
+def env(key, default=None):
+    return os.environ.get(key, default)
+
+
+def env_bool(key, default=False):
+    return str(env(key, str(default))).lower() in ("1", "true", "yes", "on")
+
+
+SECRET_KEY = env("SECRET_KEY", "dev-only-insecure-key-change-me")
+DEBUG = env_bool("DEBUG", True)
+ALLOWED_HOSTS = [h for h in env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h]
+CSRF_TRUSTED_ORIGINS = [o for o in env("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
+
+# --- production hardening (used by deploy/; harmless in dev) ----------------
+# Behind nginx/Traefik/Caddy that terminates TLS and sets X-Forwarded-Proto:
+if env_bool("BEHIND_PROXY", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = True
+# Secure cookies default ON whenever DEBUG=false; override with COOKIES_SECURE
+# =false if you really serve plain HTTP on a LAN.
+SESSION_COOKIE_SECURE = env_bool("COOKIES_SECURE", not env_bool("DEBUG", True))
+CSRF_COOKIE_SECURE = env_bool("COOKIES_SECURE", not env_bool("DEBUG", True))
+SECURE_SSL_REDIRECT = env_bool("SSL_REDIRECT", False)  # nginx/certbot does this
+
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "huey.contrib.djhuey",
+    "accounts",
+    "connectors",
+    "pipelines",
+    "execution",
+    "knowledge_base",
+    "usage",
+    "templates_library",
+    "frontend",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [BASE_DIR / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.debug",
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+# --- Database: SQLite by default; set DATABASE_URL=postgres://user:pass@host:5432/db to switch.
+_db_url = env("DATABASE_URL", "")
+if _db_url.startswith(("postgres://", "postgresql://")):
+    _p = urlparse(_db_url)
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": _p.path.lstrip("/"),
+            "USER": _p.username or "",
+            "PASSWORD": _p.password or "",
+            "HOST": _p.hostname or "",
+            "PORT": _p.port or 5432,
+        }
+    }
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": DATA_DIR / "db.sqlite3",
+            "OPTIONS": {"timeout": 20},
+        }
+    }
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+]
+
+LANGUAGE_CODE = "en-us"
+TIME_ZONE = env("TIME_ZONE", "UTC")
+USE_I18N = True
+USE_TZ = True
+
+STATIC_URL = "static/"
+STATICFILES_DIRS = [BASE_DIR / "static"]
+STATIC_ROOT = DATA_DIR / "staticfiles"
+MEDIA_URL = "media/"
+MEDIA_ROOT = DATA_DIR / "media"
+
+# If whitenoise is installed (the Docker image does this), let the app serve
+# its own static files — no nginx required in front. The classic VPS path
+# serves /static/ from nginx instead and never installs whitenoise.
+import importlib.util as _ilu  # noqa: E402
+
+if _ilu.find_spec("whitenoise"):
+    MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
+    STORAGES = {
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+    }
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+LOGIN_URL = "/login/"
+LOGIN_REDIRECT_URL = "/"
+LOGOUT_REDIRECT_URL = "/login/"
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
+    + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
+    "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
+}
+
+# --- Background tasks: Huey on SQLite (zero extra infrastructure).
+# TASKS_EAGER=true (default) executes tasks inline so the app works with zero
+# setup; set TASKS_EAGER=false and run `python manage.py run_huey` for a real
+# worker (required for schedules and long async runs). Swappable to Celery —
+# task entry points live in execution/tasks.py only.
+TASKS_EAGER = env_bool("TASKS_EAGER", True)
+HUEY = {
+    "huey_class": "huey.SqliteHuey",
+    "name": "aiflow",
+    "filename": str(DATA_DIR / "huey.sqlite3"),
+    "immediate": TASKS_EAGER,
+    "consumer": {"workers": int(env("HUEY_WORKERS", "2")), "periodic": True},
+}
+
+# --- Email (Notification block). Console backend by default.
+EMAIL_BACKEND = env("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
+EMAIL_HOST = env("EMAIL_HOST", "")
+EMAIL_PORT = int(env("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "aiflow@localhost")
+
+# --- AIFlow-specific settings ---
+# Key for encrypting stored provider API keys (BYOK). If unset, a key is
+# derived from SECRET_KEY — fine for a personal install, but set it explicitly
+# (any string; it is hashed) so rotating SECRET_KEY doesn't orphan credentials.
+CREDENTIAL_ENCRYPTION_KEY = env("CREDENTIAL_ENCRYPTION_KEY", "")
+
+AIFLOW = {
+    "ALLOW_SIGNUP": env_bool("ALLOW_SIGNUP", True),
+    "ENABLE_CODE_BLOCK": env_bool("ENABLE_CODE_BLOCK", True),  # see README caveats
+    "MAX_SUBWORKFLOW_DEPTH": int(env("MAX_SUBWORKFLOW_DEPTH", "5")),
+    "MAX_AGENT_ITERATIONS": int(env("MAX_AGENT_ITERATIONS", "12")),
+    "SYNC_RUN_TIMEOUT": int(env("SYNC_RUN_TIMEOUT", "120")),  # seconds, API mode ?sync=1
+    "HTTP_BLOCK_TIMEOUT": int(env("HTTP_BLOCK_TIMEOUT", "60")),
+    "STEP_IO_TRUNCATE": int(env("STEP_IO_TRUNCATE", "20000")),  # chars stored per value
+}

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}{{ wf.name }} · AIFlow{% endblock %}
+{% block main %}
+<div id="editor-root" data-workflow-id="{{ wf.id }}" data-workflow-uuid="{{ wf.uuid }}">
+  <div class="edit-topbar">
+    <a class="btn sm ghost" href="{% url 'home' %}" title="Back to pipelines">←</a>
+    <input class="wfname" type="text" value="{{ wf.name }}" spellcheck="false">
+    <span class="savestate">Loading…</span>
+    <div class="grow"></div>
+    <button class="btn sm ghost" id="btn-export" title="Download as JSON">Export</button>
+    <button class="btn sm ghost" id="btn-versions">Versions</button>
+    <button class="btn sm" id="btn-validate">Validate</button>
+    <button class="btn sm" id="btn-save" title="Ctrl/Cmd+S">Save</button>
+    <button class="btn sm" id="btn-deploy">Deploy</button>
+    <button class="btn sm primary" id="btn-run">Run ▸</button>
+  </div>
+  <div class="editor">
+    <div class="palette" id="palette"></div>
+    <div id="canvas"></div>
+    <div class="cfgpanel" id="cfgpanel"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{% static 'js/canvas.js' %}"></script>
+<script src="{% static 'js/editor.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Knowledge · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow">RAG</p>
+      <h1 class="title">Knowledge bases</h1>
+      <p class="subtitle">Upload documents, embed them, and search from any pipeline via the RAG Search block.</p>
+    </div>
+    <div class="actions"><button class="btn primary" id="btn-add">+ New knowledge base</button></div>
+  </div>
+  <div id="list" class="cardgrid"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  let creds = [];
+
+  async function load() {
+    let kbs;
+    try {
+      const res = await Promise.all([AF.api("/api/kb/"), AF.api("/api/credentials/")]);
+      kbs = res[0]; creds = res[1];
+    } catch (e) { AF.toast(e.message, true); return; }
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    if (!kbs.length) {
+      list.appendChild(el("div", { class: "empty", style: "grid-column:1/-1" }, [
+        el("p", { class: "eyebrow" }, "No knowledge bases yet"),
+        el("p", {}, "Create one, drop in PDFs / URLs / notes, then wire a RAG Search block to it."),
+      ]));
+    }
+    kbs.forEach(function (kb) {
+      const card = el("div", { class: "card click" }, [
+        el("h3", {}, kb.name),
+        el("div", { class: "meta" },
+          kb.document_count + " docs · " + kb.chunk_total + " chunks · " +
+          (kb.embedder === "api" ? "API embeddings" : "built-in embeddings")),
+        kb.description ? el("p", { class: "desc" }, kb.description) : null,
+      ]);
+      card.addEventListener("click", function () { location.href = "/knowledge/" + kb.id + "/"; });
+      list.appendChild(card);
+    });
+  }
+
+  document.getElementById("btn-add").addEventListener("click", function () {
+    const body = el("div", {});
+    const name = el("input", { type: "text", placeholder: "e.g. product-docs" });
+    const desc = el("input", { type: "text", placeholder: "optional" });
+    const embedder = el("select", {}, [
+      el("option", { value: "builtin" }, "Built-in (offline, no key, weaker recall)"),
+      el("option", { value: "api" }, "Provider API (best quality — needs a credential)"),
+    ]);
+    const credSel = el("select", {});
+    credSel.appendChild(el("option", { value: "" }, "— credential with embed support —"));
+    creds.filter(function (c) { return (c.capabilities || []).indexOf("embed") !== -1; })
+      .forEach(function (c) { credSel.appendChild(el("option", { value: c.id }, c.name)); });
+    const model = el("input", { type: "text", placeholder: "e.g. text-embedding-3-small (blank = provider default)" });
+    const apiBox = el("div", { style: "display:none" }, [
+      el("label", { class: "f" }, [el("span", {}, "Credential"), credSel]),
+      el("label", { class: "f" }, [el("span", {}, "Embedding model"), model]),
+    ]);
+    embedder.addEventListener("change", function () {
+      apiBox.style.display = embedder.value === "api" ? "" : "none";
+    });
+
+    body.appendChild(el("label", { class: "f" }, [el("span", {}, "Name"), name]));
+    body.appendChild(el("label", { class: "f" }, [el("span", {}, "Description"), desc]));
+    body.appendChild(el("label", { class: "f" }, [el("span", {}, "Embedder"), embedder]));
+    body.appendChild(apiBox);
+
+    const save = el("button", { class: "btn primary" }, "Create");
+    save.addEventListener("click", async function () {
+      save.disabled = true;
+      try {
+        const kb = await AF.api("/api/kb/", { method: "POST", json: {
+          name: name.value, description: desc.value, embedder: embedder.value,
+          credential: credSel.value ? Number(credSel.value) : null,
+          embed_model: model.value,
+        } });
+        location.href = "/knowledge/" + kb.id + "/";
+      } catch (e) { save.disabled = false; AF.toast(e.message, true); }
+    });
+    body.appendChild(save);
+
+    const back = el("div", { class: "modal-back open" },
+      el("div", { class: "modal" }, [
+        el("div", { class: "modal-head" }, [
+          el("p", { class: "eyebrow" }, "New knowledge base"),
+          el("button", { class: "x", onclick: function () { back.remove(); } }, "✕"),
+        ]),
+        el("div", { class: "modal-body" }, body),
+      ]));
+    back.addEventListener("pointerdown", function (e) { if (e.target === back) back.remove(); });
+    document.body.appendChild(back);
+  });
+
+  load();
+})();
+</script>
+{% endblock %}

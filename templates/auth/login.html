@@ -1,0 +1,28 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · AIFlow</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+</head>
+<body>
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="brand"><b>AI</b>FLOW</div>
+    <div class="card">
+      <p class="eyebrow">Sign in</p>
+      {% if form.errors %}<p class="err">Wrong username or password.</p>{% endif %}
+      <form method="post">
+        {% csrf_token %}
+        <label class="f"><span>Username</span><input type="text" name="username" autofocus autocomplete="username"></label>
+        <label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password"></label>
+        <input type="hidden" name="next" value="{{ next }}">
+        <button class="btn primary" style="width:100%" type="submit">Sign in</button>
+      </form>
+      <p style="margin:14px 0 0;font-size:12.5px;color:var(--muted)">No account? <a href="{% url 'signup' %}">Create one</a></p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

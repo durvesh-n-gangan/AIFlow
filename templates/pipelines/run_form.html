@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Run {{ wf.name }} · AIFlow{% endblock %}
+{% block main %}
+<div class="page" style="max-width:640px">
+  <p class="eyebrow">Run pipeline</p>
+  <h1 class="title">{{ wf.name }}</h1>
+  <p class="subtitle">{{ wf.description }}</p>
+  <div class="card">
+    <div id="form">Loading…</div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  const WF_ID = "{{ wf.id }}";
+  const box = document.getElementById("form");
+
+  function fieldWrap(label, control) {
+    return el("label", { class: "f" }, [el("span", {}, label), control]);
+  }
+
+  async function load() {
+    let wf;
+    try { wf = await AF.api("/api/workflows/" + WF_ID + "/"); }
+    catch (e) { box.textContent = e.message; return; }
+
+    const fields = [];
+    (wf.graph.nodes || []).forEach(function (n) {
+      if (n.type !== "input") return;
+      ((n.config || {}).fields || []).forEach(function (f) { if (f.key) fields.push(f); });
+    });
+
+    box.innerHTML = "";
+    const controls = {};
+    if (!fields.length) {
+      box.appendChild(el("p", { class: "blockdesc" },
+        "This pipeline declares no inputs — it will run with an empty payload."));
+    }
+    fields.forEach(function (f) {
+      let c;
+      if (f.type === "file") c = el("input", { type: "file" });
+      else if (f.type === "boolean") c = el("input", { type: "checkbox" });
+      else if (f.type === "number") c = el("input", { type: "number", value: f.default || "" });
+      else if (f.type === "json" || f.type === "list") c = el("textarea", { rows: 4 });
+      else c = el("textarea", { rows: 2, style: "font-family:var(--sans)" });
+      if (c.tagName === "TEXTAREA" && f.default) c.value = f.default;
+      controls[f.key] = { field: f, control: c };
+      if (f.type === "boolean") {
+        box.appendChild(el("label", { class: "checkrow" }, [c, el("span", {}, f.label || f.key)]));
+      } else {
+        box.appendChild(fieldWrap((f.label || f.key) + (f.required ? " *" : ""), c));
+      }
+    });
+
+    const btn = el("button", { class: "btn primary" }, "Run pipeline ▸");
+    btn.addEventListener("click", async function () {
+      btn.disabled = true;
+      try {
+        const inputs = {};
+        for (const key in controls) {
+          const f = controls[key].field, c = controls[key].control;
+          if (f.type === "file") {
+            if (c.files && c.files[0]) {
+              const fd = new FormData();
+              fd.append("file", c.files[0]);
+              inputs[key] = await AF.api("/api/runs/upload/", { method: "POST", multipart: fd });
+            }
+          } else if (f.type === "boolean") inputs[key] = c.checked;
+          else if (f.type === "number") inputs[key] = c.value === "" ? null : Number(c.value);
+          else inputs[key] = c.value;
+        }
+        const res = await AF.api("/api/workflows/" + WF_ID + "/run/",
+          { method: "POST", json: { inputs: inputs } });
+        location.href = "/runs/" + res.run_id + "/";
+      } catch (e) {
+        btn.disabled = false;
+        AF.toast(e.message, true);
+      }
+    });
+    box.appendChild(btn);
+  }
+
+  load();
+})();
+</script>
+{% endblock %}

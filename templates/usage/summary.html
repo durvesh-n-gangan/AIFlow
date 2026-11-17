@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Usage · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow">Spend & tokens</p>
+      <h1 class="title">Usage</h1>
+      <p class="subtitle">Costs are estimates from an editable pricing table (<code>usage/pricing.py</code>) — check your provider bill for truth.</p>
+    </div>
+    <div class="actions">
+      <select id="days" style="width:140px">
+        <option value="7">Last 7 days</option>
+        <option value="30" selected>Last 30 days</option>
+        <option value="90">Last 90 days</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <p class="eyebrow">Cost per day</p>
+  <div class="card" style="margin-bottom:24px"><div class="barchart" id="chart"></div></div>
+
+  <div class="cardgrid" style="grid-template-columns:1fr 1fr;align-items:start">
+    <div class="card"><p class="eyebrow">By provider</p><div id="by-provider"></div></div>
+    <div class="card"><p class="eyebrow">By model</p><div id="by-model"></div></div>
+    <div class="card"><p class="eyebrow">By pipeline</p><div id="by-workflow"></div></div>
+    <div class="card">
+      <p class="eyebrow">Monthly budgets</p>
+      <p class="blockdesc">When a cap is hit, runs pause and wait for your approval instead of spending.</p>
+      <div id="budgets"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  let workflows = [];
+
+  function rollupTable(rows) {
+    if (!rows.length) return el("p", { class: "blockdesc" }, "Nothing yet.");
+    const t = el("table", { class: "tbl" }, [
+      el("thead", {}, el("tr", {}, [
+        el("th", {}, ""), el("th", { style: "text-align:right" }, "Calls"),
+        el("th", { style: "text-align:right" }, "Tokens"),
+        el("th", { style: "text-align:right" }, "Cost"),
+      ])),
+    ]);
+    const tb = el("tbody", {});
+    rows.forEach(function (r) {
+      tb.appendChild(el("tr", {}, [
+        el("td", {}, r.label),
+        el("td", { class: "num" }, String(r.calls)),
+        el("td", { class: "num" }, AF.fmtTokens((r.prompt || 0) + (r.completion || 0))),
+        el("td", { class: "num" }, AF.fmtCost(r.cost)),
+      ]));
+    });
+    t.appendChild(tb);
+    return t;
+  }
+
+  async function load() {
+    const days = document.getElementById("days").value;
+    let s;
+    try { s = await AF.api("/api/usage/summary/?days=" + days); }
+    catch (e) { AF.toast(e.message, true); return; }
+
+    const stats = document.getElementById("stats");
+    stats.innerHTML = "";
+    function stat(k, v) {
+      stats.appendChild(el("div", { class: "stat-card" },
+        [el("div", { class: "k" }, k), el("div", { class: "v" }, v)]));
+    }
+    stat("Est. cost", AF.fmtCost(s.totals.cost));
+    stat("LLM calls", String(s.totals.calls));
+    stat("Runs", String(s.totals.runs));
+    stat("Tokens in", AF.fmtTokens(s.totals.prompt_tokens));
+    stat("Tokens out", AF.fmtTokens(s.totals.completion_tokens));
+
+    // chart
+    const chart = document.getElementById("chart");
+    chart.innerHTML = "";
+    const max = Math.max.apply(null, s.by_day.map(function (d) { return d.cost || 0; }).concat([0.000001]));
+    if (!s.by_day.length) chart.appendChild(el("p", { class: "blockdesc" }, "No calls in this window."));
+    s.by_day.forEach(function (d) {
+      const h = Math.max(2, Math.round(((d.cost || 0) / max) * 112));
+      const bar = el("div", { class: "bar", style: "height:" + h + "px" },
+        el("span", { class: "tip" }, d.day + " · " + AF.fmtCost(d.cost || 0)));
+      chart.appendChild(bar);
+    });
+
+    document.getElementById("by-provider").replaceChildren(rollupTable(s.by_provider));
+    document.getElementById("by-model").replaceChildren(rollupTable(s.by_model));
+    document.getElementById("by-workflow").replaceChildren(rollupTable(s.by_workflow));
+  }
+
+  async function loadBudgets() {
+    let budgets;
+    try {
+      const res = await Promise.all([AF.api("/api/budgets/"), AF.api("/api/workflows/")]);
+      budgets = res[0]; workflows = res[1];
+    } catch (e) { return; }
+    const box = document.getElementById("budgets");
+    box.innerHTML = "";
+    budgets.forEach(function (b) {
+      const pct = b.monthly_limit_usd ? Math.min(100, Math.round((b.current_spend / b.monthly_limit_usd) * 100)) : 0;
+      box.appendChild(el("div", { class: "kvrow" }, [
+        el("span", { style: "flex:1;font-size:12.5px" },
+          (b.workflow_name || "Whole account") + " — " +
+          AF.fmtCost(b.current_spend) + " / " + AF.fmtCost(b.monthly_limit_usd) +
+          " (" + pct + "%)"),
+        el("button", { class: "btn sm danger", onclick: async function () {
+          await AF.api("/api/budgets/" + b.id + "/", { method: "DELETE" });
+          loadBudgets();
+        } }, "✕"),
+      ]));
+    });
+
+    const wfSel = el("select", { class: "mini", style: "flex:1.4" });
+    wfSel.appendChild(el("option", { value: "" }, "Whole account"));
+    workflows.forEach(function (w) { wfSel.appendChild(el("option", { value: w.id }, w.name)); });
+    const amount = el("input", { type: "number", placeholder: "USD / month", min: "0.5", step: "0.5" });
+    box.appendChild(el("div", { class: "fieldrow", style: "margin-top:10px" }, [
+      wfSel, amount,
+      el("button", { class: "btn primary sm", onclick: async function () {
+        try {
+          await AF.api("/api/budgets/", { method: "POST", json: {
+            workflow: wfSel.value ? Number(wfSel.value) : null,
+            monthly_limit_usd: Number(amount.value),
+          } });
+          loadBudgets();
+        } catch (e) { AF.toast(e.message, true); }
+      } }, "Set cap"),
+    ]));
+  }
+
+  document.getElementById("days").addEventListener("change", load);
+  load(); loadBudgets();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,103 @@
+from django.db import transaction
+from rest_framework import serializers
+
+from . import services
+from .models import PipelineApiKey, Schedule, Variable, Workflow, WorkflowVersion
+
+
+class WorkflowListSerializer(serializers.ModelSerializer):
+    node_count = serializers.IntegerField(source="nodes.count", read_only=True)
+
+    class Meta:
+        model = Workflow
+        fields = ["id", "uuid", "name", "description", "is_archived", "node_count", "created_at", "updated_at"]
+        read_only_fields = ["uuid", "created_at", "updated_at"]
+
+
+class WorkflowDetailSerializer(serializers.ModelSerializer):
+    graph = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Workflow
+        fields = ["id", "uuid", "name", "description", "is_archived", "graph", "created_at", "updated_at"]
+        read_only_fields = ["uuid", "created_at", "updated_at"]
+
+    def get_graph(self, obj):
+        return obj.graph()
+
+
+class GraphSaveSerializer(serializers.Serializer):
+    """PUT /api/workflows/<id>/graph/ — replaces nodes+edges, bumps a version."""
+
+    nodes = serializers.ListField(child=serializers.DictField(), allow_empty=True)
+    edges = serializers.ListField(child=serializers.DictField(), allow_empty=True)
+    name = serializers.CharField(required=False, allow_blank=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+
+    def save(self, workflow):
+        data = self.validated_data
+        with transaction.atomic():
+            if data.get("name"):
+                workflow.name = data["name"][:200]
+            if "description" in data:
+                workflow.description = data.get("description") or ""
+            workflow.save()
+            services.replace_graph(workflow, data["nodes"], data["edges"])
+            last = workflow.versions.first()
+            number = (last.number + 1) if last else 1
+            WorkflowVersion.objects.create(
+                workflow=workflow,
+                number=number,
+                snapshot={
+                    "name": workflow.name,
+                    "description": workflow.description,
+                    "nodes": data["nodes"],
+                    "edges": data["edges"],
+                },
+            )
+            # Keep the last 25 versions.
+            stale = workflow.versions.values_list("id", flat=True)[25:]
+            if stale:
+                WorkflowVersion.objects.filter(id__in=list(stale)).delete()
+        return workflow
+
+
+class VariableSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Variable
+        fields = ["id", "workflow", "key", "value", "is_json", "updated_at"]
+        read_only_fields = ["updated_at"]
+
+    def validate_key(self, v):
+        v = v.strip()
+        if not v or not v.replace("_", "").replace("-", "").isalnum():
+            raise serializers.ValidationError("Keys may contain letters, digits, '_' and '-'.")
+        return v
+
+
+class VersionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = WorkflowVersion
+        fields = ["id", "number", "created_at"]
+
+
+class ApiKeySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PipelineApiKey
+        fields = ["id", "name", "prefix", "created_at", "last_used"]
+
+
+class ScheduleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Schedule
+        fields = ["id", "name", "cron", "inputs", "enabled", "last_fired", "created_at"]
+        read_only_fields = ["last_fired", "created_at"]
+
+    def validate_cron(self, v):
+        from core import cronlite
+
+        try:
+            cronlite.validate(v)
+        except Exception as exc:
+            raise serializers.ValidationError(f"Invalid cron expression: {exc}")
+        return v.strip()

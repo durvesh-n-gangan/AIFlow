@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Settings · AIFlow{% endblock %}
+{% block main %}
+<div class="page" style="max-width:620px">
+  <p class="eyebrow">Defaults</p>
+  <h1 class="title">Settings</h1>
+  <p class="subtitle">Blocks fall back to these when you leave their credential/model empty, so most nodes need zero per-block setup.</p>
+  <div class="card"><div id="form">Loading…</div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+  const box = document.getElementById("form");
+
+  async function load() {
+    let settings, creds;
+    try {
+      const res = await Promise.all([AF.api("/api/settings/"), AF.api("/api/credentials/")]);
+      settings = res[0]; creds = res[1];
+    } catch (e) { box.textContent = e.message; return; }
+
+    function credSelect(value, capability) {
+      const s = el("select", {});
+      s.appendChild(el("option", { value: "" }, "— none —"));
+      creds.filter(function (c) { return (c.capabilities || []).indexOf(capability) !== -1; })
+        .forEach(function (c) { s.appendChild(el("option", { value: c.id }, c.name + " · " + c.provider)); });
+      s.value = value === null || value === undefined ? "" : String(value);
+      return s;
+    }
+
+    const chatCred = credSelect(settings.default_chat_credential, "chat");
+    const chatModel = el("input", { type: "text", value: settings.default_chat_model || "",
+      placeholder: "e.g. gpt-4o-mini" });
+    const embedCred = credSelect(settings.default_embed_credential, "embed");
+    const embedModel = el("input", { type: "text", value: settings.default_embed_model || "",
+      placeholder: "e.g. text-embedding-3-small" });
+    const email = el("input", { type: "email", value: settings.notify_email || "",
+      placeholder: "you@example.com" });
+
+    box.innerHTML = "";
+    box.appendChild(el("p", { class: "eyebrow" }, "Chat"));
+    box.appendChild(el("label", { class: "f" }, [el("span", {}, "Default chat credential"), chatCred]));
+    box.appendChild(el("label", { class: "f" }, [el("span", {}, "Default chat model"), chatModel]));
+    box.appendChild(el("p", { class: "eyebrow", style: "margin-top:14px" }, "Embeddings"));
+    box.appendChild(el("label", { class: "f" }, [el("span", {}, "Default embed credential"), embedCred]));
+    box.appendChild(el("label", { class: "f" }, [el("span", {}, "Default embed model"), embedModel]));
+    box.appendChild(el("p", { class: "eyebrow", style: "margin-top:14px" }, "Notifications"));
+    box.appendChild(el("label", { class: "f" }, [el("span", {}, "Notify email (used by the Notify block when “To” is empty)"), email]));
+
+    const save = el("button", { class: "btn primary" }, "Save settings");
+    save.addEventListener("click", async function () {
+      save.disabled = true;
+      try {
+        await AF.api("/api/settings/", { method: "PUT", json: {
+          default_chat_credential: chatCred.value ? Number(chatCred.value) : null,
+          default_chat_model: chatModel.value,
+          default_embed_credential: embedCred.value ? Number(embedCred.value) : null,
+          default_embed_model: embedModel.value,
+          notify_email: email.value,
+        } });
+        AF.toast("Saved");
+      } catch (e) { AF.toast(e.message, true); }
+      save.disabled = false;
+    });
+    box.appendChild(save);
+  }
+
+  load();
+})();
+</script>
+{% endblock %}

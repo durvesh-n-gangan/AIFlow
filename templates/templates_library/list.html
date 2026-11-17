@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Templates · AIFlow{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="pagehead">
+    <div>
+      <p class="eyebrow">Start faster</p>
+      <h1 class="title">Templates</h1>
+      <p class="subtitle">Instantiate a template into your workspace, then wire in your own credentials.</p>
+    </div>
+    <div class="actions"><button class="btn" id="btn-publish">Publish a pipeline…</button></div>
+  </div>
+  <div id="list"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const AF = window.AF, el = AF.el;
+
+  async function load() {
+    let templates;
+    try { templates = await AF.api("/api/templates/"); }
+    catch (e) { AF.toast(e.message, true); return; }
+    const root = document.getElementById("list");
+    root.innerHTML = "";
+    if (!templates.length) {
+      root.appendChild(el("div", { class: "empty" }, [
+        el("p", {}, "No templates. Run `python manage.py seed_templates` to install the built-ins."),
+      ]));
+      return;
+    }
+    const byCat = {};
+    templates.forEach(function (t) {
+      (byCat[t.category || "General"] = byCat[t.category || "General"] || []).push(t);
+    });
+    Object.keys(byCat).sort().forEach(function (cat) {
+      root.appendChild(el("p", { class: "eyebrow", style: "margin-top:22px" }, cat));
+      const grid = el("div", { class: "cardgrid" });
+      byCat[cat].forEach(function (t) {
+        grid.appendChild(el("div", { class: "card" }, [
+          el("h3", {}, t.name),
+          el("div", { class: "meta" },
+            (t.is_builtin ? "built-in" : "yours") +
+            (t.required_providers && t.required_providers.length
+              ? " · needs " + t.required_providers.join(", ") : "")),
+          el("p", { class: "desc" }, t.description || ""),
+          el("div", { style: "display:flex;gap:6px;margin-top:12px" }, [
+            el("button", { class: "btn sm primary", onclick: async function () {
+              try {
+                const wf = await AF.api("/api/templates/" + t.id + "/instantiate/", { method: "POST", json: {} });
+                location.href = "/pipelines/" + wf.uuid + "/edit/";
+              } catch (e) { AF.toast(e.message, true); }
+            } }, "Use template"),
+            t.mine ? el("button", { class: "btn sm danger", onclick: async function () {
+              await AF.api("/api/templates/" + t.id + "/", { method: "DELETE" });
+              load();
+            } }, "✕") : null,
+          ]),
+        ]));
+      });
+      root.appendChild(grid);
+    });
+  }
+
+  document.getElementById("btn-publish").addEventListener("click", async function () {
+    let wfs;
+    try { wfs = await AF.api("/api/workflows/"); }
+    catch (e) { AF.toast(e.message, true); return; }
+    if (!wfs.length) { AF.toast("Create a pipeline first", true); return; }
+
+    const sel = el("select", {}, wfs.map(function (w) {
+      return el("option", { value: w.id }, w.name);
+    }));
+    const desc = el("input", { type: "text", placeholder: "What does it do?" });
+    const cat = el("input", { type: "text", placeholder: "Category (e.g. Mine)", value: "Mine" });
+    const go = el("button", { class: "btn primary" }, "Publish");
+    const body = el("div", {}, [
+      el("p", { class: "blockdesc" }, "Credentials are stripped on publish — instantiators wire their own."),
+      el("label", { class: "f" }, [el("span", {}, "Pipeline"), sel]),
+      el("label", { class: "f" }, [el("span", {}, "Description"), desc]),
+      el("label", { class: "f" }, [el("span", {}, "Category"), cat]),
+      go,
+    ]);
+    const back = el("div", { class: "modal-back open" },
+      el("div", { class: "modal" }, [
+        el("div", { class: "modal-head" }, [
+          el("p", { class: "eyebrow" }, "Publish template"),
+          el("button", { class: "x", onclick: function () { back.remove(); } }, "✕"),
+        ]),
+        el("div", { class: "modal-body" }, body),
+      ]));
+    back.addEventListener("pointerdown", function (e) { if (e.target === back) back.remove(); });
+    document.body.appendChild(back);
+    go.addEventListener("click", async function () {
+      go.disabled = true;
+      try {
+        await AF.api("/api/templates/", { method: "POST", json: {
+          workflow_id: Number(sel.value), description: desc.value, category: cat.value || "Mine",
+        } });
+        back.remove(); load();
+        AF.toast("Published");
+      } catch (e) { go.disabled = false; AF.toast(e.message, true); }
+    });
+  });
+
+  load();
+})();
+</script>
+{% endblock %}

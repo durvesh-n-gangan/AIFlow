@@ -1,0 +1,88 @@
+from rest_framework import viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from execution.tasks import ingest_document_task
+
+from .models import Document, KnowledgeBase
+from .serializers import DocumentSerializer, KnowledgeBaseSerializer
+
+
+class KnowledgeBaseViewSet(viewsets.ModelViewSet):
+    serializer_class = KnowledgeBaseSerializer
+
+    def get_queryset(self):
+        return KnowledgeBase.objects.filter(user=self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
+
+    # ---- documents ----------------------------------------------------------
+
+    @action(detail=True, methods=["get", "post"])
+    def documents(self, request, pk=None):
+        kb = self.get_object()
+        if request.method == "GET":
+            return Response(DocumentSerializer(kb.documents.all(), many=True).data)
+
+        # POST — exactly one of: multipart file / {"url"} / {"title","text"}
+        upload = request.FILES.get("file")
+        url = (request.data.get("url") or "").strip()
+        text = request.data.get("text") or ""
+        if upload:
+            doc = Document.objects.create(
+                kb=kb, source_type="upload", file=upload,
+                title=request.data.get("title") or upload.name)
+        elif url:
+            doc = Document.objects.create(
+                kb=kb, source_type="url", url=url,
+                title=request.data.get("title") or url[:200])
+        elif text.strip():
+            doc = Document.objects.create(
+                kb=kb, source_type="text", text=text,
+                title=request.data.get("title") or "Pasted text")
+        else:
+            return Response(
+                {"detail": "Provide a file, a url, or text."}, status=400)
+        ingest_document_task(doc.id)
+        return Response(DocumentSerializer(doc).data, status=201)
+
+    @action(detail=True, methods=["delete"], url_path=r"documents/(?P<doc_id>[0-9]+)")
+    def delete_document(self, request, pk=None, doc_id=None):
+        kb = self.get_object()
+        deleted, _ = kb.documents.filter(id=doc_id).delete()
+        if not deleted:
+            return Response({"detail": "Not found."}, status=404)
+        return Response(status=204)
+
+    @action(detail=True, methods=["post"],
+            url_path=r"documents/(?P<doc_id>[0-9]+)/reindex")
+    def reindex_document(self, request, pk=None, doc_id=None):
+        kb = self.get_object()
+        doc = kb.documents.filter(id=doc_id).first()
+        if doc is None:
+            return Response({"detail": "Not found."}, status=404)
+        doc.status = "pending"
+        doc.save(update_fields=["status"])
+        ingest_document_task(doc.id)
+        return Response(DocumentSerializer(doc).data)
+
+    # ---- retrieval ----------------------------------------------------------
+
+    @action(detail=True, methods=["get"])
+    def search(self, request, pk=None):
+        from .ingest import search as kb_search
+
+        kb = self.get_object()
+        query = (request.query_params.get("q") or "").strip()
+        if not query:
+            return Response({"detail": "Pass ?q=your+question"}, status=400)
+        try:
+            top_k = int(request.query_params.get("top_k") or 4)
+        except ValueError:
+            top_k = 4
+        try:
+            hits = kb_search(kb, query, top_k=top_k)
+        except Exception as exc:  # noqa: BLE001 — e.g. missing credential
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"query": query, "results": hits})

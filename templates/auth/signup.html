@@ -1,0 +1,31 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign up · AIFlow</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+</head>
+<body>
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="brand"><b>AI</b>FLOW</div>
+    <div class="card">
+      <p class="eyebrow">Create account</p>
+      {% if form.errors %}
+        {% for field in form %}{% for err in field.errors %}<p class="err">{{ field.label }}: {{ err }}</p>{% endfor %}{% endfor %}
+        {% for err in form.non_field_errors %}<p class="err">{{ err }}</p>{% endfor %}
+      {% endif %}
+      <form method="post">
+        {% csrf_token %}
+        <label class="f"><span>Username</span><input type="text" name="username" autofocus autocomplete="username" value="{{ form.username.value|default:'' }}"></label>
+        <label class="f"><span>Password</span><input type="password" name="password1" autocomplete="new-password"></label>
+        <label class="f"><span>Password (again)</span><input type="password" name="password2" autocomplete="new-password"></label>
+        <button class="btn primary" style="width:100%" type="submit">Create account</button>
+      </form>
+      <p style="margin:14px 0 0;font-size:12.5px;color:var(--muted)">Have an account? <a href="{% url 'login' %}">Sign in</a></p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

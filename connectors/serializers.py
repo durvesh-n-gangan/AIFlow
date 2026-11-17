@@ -1,0 +1,50 @@
+from rest_framework import serializers
+
+from .models import Credential
+from .registry import PROVIDERS
+
+
+class CredentialSerializer(serializers.ModelSerializer):
+    secret = serializers.CharField(write_only=True, required=False, allow_blank=True,
+                                   style={"input_type": "password"})
+    secret_set = serializers.SerializerMethodField()
+    capabilities = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Credential
+        fields = ["id", "name", "provider", "secret", "secret_set", "hint",
+                  "config", "capabilities", "created_at", "updated_at"]
+        read_only_fields = ["hint", "created_at", "updated_at"]
+
+    def get_secret_set(self, obj):
+        return bool(obj.secret)
+
+    def get_capabilities(self, obj):
+        provider = PROVIDERS.get(obj.provider)
+        return sorted(provider.capabilities) if provider else []
+
+    def validate_provider(self, value):
+        if value not in PROVIDERS:
+            raise serializers.ValidationError(f"Unknown provider '{value}'.")
+        return value
+
+    def validate(self, attrs):
+        if self.instance is None and not (attrs.get("secret") or "").strip():
+            raise serializers.ValidationError({"secret": "An API key / secret is required."})
+        return attrs
+
+    def create(self, validated):
+        secret = validated.pop("secret", "")
+        cred = Credential(**validated)
+        cred.set_secret(secret.strip())
+        cred.save()
+        return cred
+
+    def update(self, instance, validated):
+        secret = validated.pop("secret", None)
+        for key, value in validated.items():
+            setattr(instance, key, value)
+        if secret is not None and secret.strip():  # blank = keep existing
+            instance.set_secret(secret.strip())
+        instance.save()
+        return instance
