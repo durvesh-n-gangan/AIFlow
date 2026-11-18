@@ -162,8 +162,10 @@ trigger payload (`{{trigger.*}}` and Input-block fields).
 
 - This is a **single-trust-domain** app: anyone with an account can reach any
   URL via the HTTP block and run code via the Code block. The Code block uses
-  a restricted Python namespace — it blocks accidents, **not** a determined
-  attacker. Set `ENABLE_CODE_BLOCK=false` if untrusted users get accounts.
+  a statically checked, restricted namespace (no imports, no private/dunder
+  attributes) — defence in depth, **not** a real sandbox. With `DEBUG=false`,
+  both open signup (`ALLOW_SIGNUP`) and the Code block (`ENABLE_CODE_BLOCK`)
+  are **off by default**; never enable both on a public site.
 - Set a real `CREDENTIAL_ENCRYPTION_KEY` before storing provider keys: with
   the unset default, a derived key is used and a copied database is easier to
   decrypt. Losing the key orphans all stored credentials.

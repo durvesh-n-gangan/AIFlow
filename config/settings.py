@@ -21,7 +21,9 @@ def _load_dotenv(path):
         pass
 
 
-_load_dotenv(BASE_DIR / ".env")
+# AIFLOW_SKIP_DOTENV=1 lets tests and tooling ignore a developer's local .env.
+if os.environ.get("AIFLOW_SKIP_DOTENV") != "1":
+    _load_dotenv(BASE_DIR / ".env")
 
 
 def env(key, default=None):
@@ -189,8 +191,10 @@ DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "aiflow@localhost")
 CREDENTIAL_ENCRYPTION_KEY = env("CREDENTIAL_ENCRYPTION_KEY", "")
 
 AIFLOW = {
-    "ALLOW_SIGNUP": env_bool("ALLOW_SIGNUP", True),
-    "ENABLE_CODE_BLOCK": env_bool("ENABLE_CODE_BLOCK", True),  # see README caveats
+    # Both default to ON only in DEBUG. In production an open signup page plus the
+    # Code block would let any visitor run Python on the server (see README).
+    "ALLOW_SIGNUP": env_bool("ALLOW_SIGNUP", DEBUG),
+    "ENABLE_CODE_BLOCK": env_bool("ENABLE_CODE_BLOCK", DEBUG),
     "MAX_SUBWORKFLOW_DEPTH": int(env("MAX_SUBWORKFLOW_DEPTH", "5")),
     "MAX_AGENT_ITERATIONS": int(env("MAX_AGENT_ITERATIONS", "12")),
     "SYNC_RUN_TIMEOUT": int(env("SYNC_RUN_TIMEOUT", "120")),  # seconds, API mode ?sync=1

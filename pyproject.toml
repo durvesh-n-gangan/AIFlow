@@ -13,6 +13,7 @@ markers = [
 # Forced before Django imports settings: config/settings.py loads .env with
 # setdefault() and fixes Huey's immediate flag at import time.
 env = [
+    "AIFLOW_SKIP_DOTENV=1",
     "TASKS_EAGER=true",
     "DATABASE_URL=",
     "DEBUG=true",
