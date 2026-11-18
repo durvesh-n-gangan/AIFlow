@@ -13,6 +13,15 @@ class CronError(ValueError):
 
 
 def _expand(part, lo, hi):
+    try:
+        return _expand_unchecked(part, lo, hi)
+    except CronError:
+        raise
+    except ValueError as exc:  # int() on a non-numeric token
+        raise CronError(f"invalid cron field {part!r}: {exc}") from exc
+
+
+def _expand_unchecked(part, lo, hi):
     values = set()
     for token in part.split(","):
         token = token.strip()
