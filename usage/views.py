@@ -53,6 +53,8 @@ def summary(request):
             "completion_tokens": totals["completion"] or 0,
             "cost": totals["cost"] or 0.0,
             "calls": totals["calls"] or 0,
+            # calls whose model is missing from usage/pricing.py count as $0 above
+            "unpriced_calls": qs.filter(cost__isnull=True).count(),
             "runs": run_count,
         },
         "by_provider": rollup("provider"),

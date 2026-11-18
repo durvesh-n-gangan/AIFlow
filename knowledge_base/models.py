@@ -21,6 +21,8 @@ class KnowledgeBase(models.Model):
     dim = models.IntegerField(default=512)  # set on first API embed
     chunk_size = models.IntegerField(default=1200)
     chunk_overlap = models.IntegerField(default=150)
+    # Bumped whenever the KB's chunks change; part of the vector-cache key.
+    index_version = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -52,6 +54,10 @@ class Document(models.Model):
 
     def __str__(self):
         return self.title or f"Document {self.pk}"
+
+
+def bump_index_version(kb_id):
+    KnowledgeBase.objects.filter(pk=kb_id).update(index_version=models.F("index_version") + 1)
 
 
 class Chunk(models.Model):

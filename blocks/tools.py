@@ -39,7 +39,7 @@ def tool_kb_search(ctx, args):
     if not kb_id:
         return "No knowledge base configured."
     query = str(args.get("query") or "")
-    hits = ctx.services.kb_search(kb_id, query, int(args.get("top_k") or 4), 0.0)
+    hits = ctx.services.kb_search(kb_id, query, int(args.get("top_k") or 4), 0.0, node_uid=ctx.node_uid)
     if not hits:
         return "No results."
     return "\n---\n".join(f"[{h['score']:.2f}] {h['text']}" for h in hits)

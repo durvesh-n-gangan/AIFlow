@@ -36,7 +36,7 @@ class Fake:
         self.calls.append(("image", cred, model, prompt))
         return self.replies.pop(0) if self.replies else {"b64": "aGVsbG8=", "provider": "stub"}
 
-    def kb_search(self, kb_id, query, top_k, min_score):
+    def kb_search(self, kb_id, query, top_k, min_score, node_uid=""):
         self.calls.append(("kb", kb_id, query, top_k, min_score))
         return self.hits
 

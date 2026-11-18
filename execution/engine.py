@@ -61,7 +61,7 @@ def _jsonable(value):
 def build_services(run, user, depth=0):
     from knowledge_base.ingest import search as kb_search_fn
     from knowledge_base.models import KnowledgeBase
-    from usage.services import check_budget as usage_check_budget
+    from usage.services import BudgetGate
     from usage.services import record_usage as usage_record
 
     from .models import MemoryStore
@@ -114,27 +114,42 @@ def build_services(run, user, depth=0):
         result.setdefault("model", model)
         return result
 
-    def kb_search(kb_id, query, top_k, min_score):
+    gate = BudgetGate(run) if run is not None else None
+
+    def kb_search(kb_id, query, top_k, min_score, node_uid=""):
         kb = KnowledgeBase.objects.filter(id=kb_id, user=user).first()
         if not kb:
             raise BlockError("Knowledge base not found.")
-        return kb_search_fn(kb, query, top_k=top_k, min_score=min_score)
+        on_usage = None
+        if kb.embedder == "api":
+            # The query embedding is a paid provider call: gate and attribute it.
+            check_budget(run)
+
+            def on_usage(provider, model, usage, credential_id):
+                record_usage(provider, model, usage, node_uid or "kb_search", credential_id=credential_id)
+        try:
+            return kb_search_fn(kb, query, top_k=top_k, min_score=min_score, on_usage=on_usage)
+        except (ProviderError, RuntimeError) as exc:
+            raise BlockError(str(exc))
 
     def get_credential(credential_id):
         cred = _credential(credential_id)
         return get_provider(cred.provider), cred.secret, cred.config or {}
 
     def record_usage(provider, model, usage, node_uid, credential_id=None):
-        return usage_record(
+        cost = usage_record(
             user=user, run=run, workflow=run.workflow if run else None,
             credential_id=credential_id, provider=provider, model=model,
             node_uid=node_uid, usage=usage or {},
         )
+        if gate is not None:
+            gate.add(cost)
+        return cost
 
     def check_budget(active_run):
-        if active_run is None:
+        if active_run is None or gate is None:
             return
-        usage_check_budget(active_run)
+        gate.check()
 
     def run_subworkflow(workflow_id, inputs, sub_depth):
         from pipelines.models import Workflow

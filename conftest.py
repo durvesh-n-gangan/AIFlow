@@ -62,6 +62,15 @@ def stub_provider(monkeypatch):
     return stub
 
 
+@pytest.fixture(autouse=True)
+def _fresh_vector_cache():
+    from knowledge_base import vector_store
+
+    vector_store.clear_cache()
+    yield
+    vector_store.clear_cache()
+
+
 @pytest.fixture
 def user(db):
     from tests.factories import UserFactory

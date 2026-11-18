@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import numpy as np
+from django.db import transaction
 
 from core.textsplit import chunk_text
 
 from .embedders import embed_texts
 from .extractors import extract_text, fetch_url
-from .models import Chunk, Document
+from .models import Chunk, Document, bump_index_version
 
 BATCH = 32
 
@@ -20,12 +21,19 @@ def process_document(doc_id: int):
     doc.status, doc.error = "processing", ""
     doc.save(update_fields=["status", "error"])
     try:
+        if kb.embedder == "api":
+            from usage.services import account_budget_exhausted
+
+            if account_budget_exhausted(kb.user):
+                raise ValueError("Monthly account budget exhausted — ingestion paused. Raise the budget "
+                                 "under Usage, then re-index this document.")
         text = _load_text(doc)
         pieces = chunk_text(text, chunk_size=kb.chunk_size, overlap=kb.chunk_overlap)
         if not pieces:
             raise ValueError("No text could be extracted from this source.")
 
-        doc.chunks.all().delete()
+        # Embed everything first; only then swap the chunks atomically, so a
+        # failed re-index keeps the previous chunks searchable.
         rows, index = [], 0
         for start in range(0, len(pieces), BATCH):
             batch = pieces[start:start + BATCH]
@@ -37,10 +45,12 @@ def process_document(doc_id: int):
                     char_len=len(piece),
                 ))
                 index += 1
-        Chunk.objects.bulk_create(rows, batch_size=200)
-
-        doc.status, doc.chunk_count = "ready", len(rows)
-        doc.save(update_fields=["status", "chunk_count"])
+        with transaction.atomic():
+            doc.chunks.all().delete()
+            Chunk.objects.bulk_create(rows, batch_size=200)
+            doc.status, doc.chunk_count = "ready", len(rows)
+            doc.save(update_fields=["status", "chunk_count"])
+            bump_index_version(kb.id)
     except Exception as exc:  # noqa: BLE001 — surface in UI rather than crash worker
         doc.status, doc.error = "error", str(exc)[:2000]
         doc.save(update_fields=["status", "error"])
@@ -56,35 +66,13 @@ def _load_text(doc: Document) -> str:
     return extract_text(doc.file.path, filename=doc.title or doc.file.name)
 
 
-def search(kb, query: str, top_k: int = 4, min_score: float = 0.0):
+def search(kb, query: str, top_k: int = 4, min_score: float = 0.0, on_usage=None):
     """Cosine search over all chunks of one KB.
 
     Returns [{text, score, document, document_id, index}, ...] best-first.
+    ``on_usage`` receives the query-embedding usage when it is a paid call.
     """
-    from core.hashvec import cosine_top_k
+    from .vector_store import get_store
 
-    qvec = embed_texts(kb, [query])[0]
-    expected = qvec.shape[0] * 4  # float32 bytes — skips stale-dim vectors
-
-    rows = list(
-        kb.chunks.select_related("document")
-        .values_list("text", "vector", "document__title", "document_id", "index")
-    )
-    rows = [r for r in rows if len(r[1]) == expected]
-    if not rows:
-        return []
-
-    matrix = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
-    hits = []
-    for i, score in cosine_top_k(qvec, matrix, k=max(1, int(top_k))):
-        if score < min_score:
-            continue
-        text, _, title, doc_id, idx = rows[i]
-        hits.append({
-            "text": text,
-            "score": round(score, 4),
-            "document": title or f"Document {doc_id}",
-            "document_id": doc_id,
-            "index": idx,
-        })
-    return hits
+    qvec = embed_texts(kb, [query], on_usage=on_usage)[0]
+    return get_store().search(kb, qvec, top_k=top_k, min_score=min_score)

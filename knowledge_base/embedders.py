@@ -6,20 +6,20 @@ import numpy as np
 from core import hashvec
 
 
-def embed_texts(kb, texts: list[str]) -> np.ndarray:
+def embed_texts(kb, texts: list[str], on_usage=None) -> np.ndarray:
     """Return an (n, dim) float32 L2-normalised matrix for ``texts``."""
     if not texts:
         return np.zeros((0, kb.dim or hashvec.DIM), dtype=np.float32)
 
     if kb.embedder == "api":
-        return _api_embed(kb, texts)
+        return _api_embed(kb, texts, on_usage)
 
     # builtin: deterministic offline hash vectors — no key needed, fine for
     # demos/small corpora, noticeably weaker than real embeddings.
     return hashvec.embed(texts)
 
 
-def _api_embed(kb, texts):
+def _api_embed(kb, texts, on_usage=None):
     from connectors.registry import get_provider
 
     cred = kb.credential
@@ -35,8 +35,10 @@ def _api_embed(kb, texts):
 
     result = provider.embed(cred.secret, cred.config or {}, model, list(texts))
     usage = result.get("usage") or {}
-    if usage:
-        try:  # ingestion/search happens outside runs — record with run=None
+    if usage and on_usage is not None:  # inside a run: the engine attributes + gates it
+        on_usage(cred.provider, model, usage, cred.id)
+    elif usage:
+        try:  # ingestion happens outside runs — record with run=None
             from usage.services import record_usage
 
             record_usage(kb.user, None, None, cred.id, cred.provider, model,

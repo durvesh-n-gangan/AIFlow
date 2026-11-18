@@ -32,7 +32,7 @@ class Services:
     llm_call: Callable          # (credential_id, model, messages, params) -> {text, usage, provider, model}
     embed: Callable             # (credential_id, model, texts) -> {vectors, usage, provider, model}
     generate_image: Callable    # (credential_id, model, prompt, params) -> {b64 | url, usage?, provider, model}
-    kb_search: Callable         # (kb_id, query, top_k, min_score) -> [{text, score, document, index}]
+    kb_search: Callable         # (kb_id, query, top_k, min_score, node_uid="") -> [{text, score, document, index}]
     get_credential: Callable    # (credential_id) -> (provider_instance, secret, config) — HTTP block auth only
     record_usage: Callable      # (provider, model, usage, node_uid, credential_id) -> cost or None
     check_budget: Callable      # (run) -> None | raises PauseExecution("budget")
