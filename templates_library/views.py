@@ -13,6 +13,7 @@ class TemplateSerializer(serializers.ModelSerializer):
         model = Template
         fields = ["id", "name", "description", "category", "required_providers",
                   "is_builtin", "mine", "created_at"]
+        read_only_fields = ["required_providers", "is_builtin", "created_at"]
 
     def get_mine(self, obj):
         request = self.context.get("request")
@@ -55,6 +56,12 @@ class TemplateViewSet(viewsets.ModelViewSet):
         )
         return Response(TemplateSerializer(template, context={"request": request}).data,
                         status=201)
+
+    def update(self, request, *args, **kwargs):
+        template = self.get_object()
+        if template.is_builtin or template.user_id != request.user.id:
+            return Response({"detail": "Built-in templates can't be changed."}, status=403)
+        return super().update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
         template = self.get_object()

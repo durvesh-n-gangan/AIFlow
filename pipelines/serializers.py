@@ -68,6 +68,12 @@ class VariableSerializer(serializers.ModelSerializer):
         fields = ["id", "workflow", "key", "value", "is_json", "updated_at"]
         read_only_fields = ["updated_at"]
 
+    def validate_workflow(self, wf):
+        request = self.context.get("request")
+        if wf is not None and request is not None and wf.user_id != request.user.id:
+            raise serializers.ValidationError("Not your workflow.")
+        return wf
+
     def validate_key(self, v):
         v = v.strip()
         if not v or not v.replace("_", "").replace("-", "").isalnum():

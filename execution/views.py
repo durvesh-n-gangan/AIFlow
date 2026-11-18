@@ -1,6 +1,7 @@
 """Run management API + the two public entry points (API mode, webhooks)."""
 from __future__ import annotations
 
+import hmac
 import json
 import time
 import uuid as uuid_mod
@@ -17,7 +18,7 @@ from rest_framework.response import Response
 
 from .models import Run
 from .serializers import RunDetailSerializer, RunListSerializer
-from .services import cancel_run, enqueue_run, start_run
+from .services import cancel_run, enqueue_run, resolve_waiting_step, start_run
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -53,44 +54,12 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
         Body: {"step_id": int, "decision": "approve"|"reject", "value": optional}
         """
         run = self.get_object()
-        if run.status != "waiting":
-            return Response({"detail": "Run is not waiting."}, status=400)
-        decision = (request.data or {}).get("decision")
-        if decision not in ("approve", "reject"):
-            return Response({"detail": "decision must be approve or reject."}, status=400)
-        step = run.steps.filter(id=(request.data or {}).get("step_id"), status="waiting").first()
-        if step is None:
-            step = run.steps.filter(status="waiting").first()
-        if step is None:
-            return Response({"detail": "No waiting step found."}, status=400)
-
-        if step.pause_kind == "budget":
-            if decision == "reject":
-                run.status = "cancelled"
-                run.error = "Budget gate rejected."
-                run.finished_at = timezone.now()
-                run.save(update_fields=["status", "error", "finished_at"])
-                step.status = "failed"
-                step.error = "Budget gate rejected."
-                step.finished_at = timezone.now()
-                step.save()
-                return Response(RunDetailSerializer(run).data)
-            run.budget_override = True
-            step.status = "pending"
-            step.pause_kind = ""
-            step.pause_payload = {}
-            step.approval = {}
-            step.save()
-        else:  # human approval — engine consumes step.approval on resume
-            approval = {"decision": decision, "at": timezone.now().isoformat()}
-            if "value" in (request.data or {}):
-                approval["value"] = request.data.get("value")
-            step.approval = approval
-            step.save(update_fields=["approval"])
-
-        run.status = "queued"
-        run.save(update_fields=["status", "budget_override"])
-        enqueue_run(run.id)
+        data = request.data or {}
+        try:
+            resolve_waiting_step(run, data.get("decision"), step_id=data.get("step_id"),
+                                 value=data.get("value"), has_value="value" in data)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
         run.refresh_from_db()
         return Response(RunDetailSerializer(run).data)
 
@@ -153,12 +122,17 @@ def _authed_workflow(request, workflow_uuid):
     workflow = Workflow.objects.filter(uuid=workflow_uuid).first()
     if workflow is None:
         return None, JsonResponse({"detail": "Unknown pipeline."}, status=404)
-    raw = request.headers.get("X-API-Key") or request.GET.get("api_key") or ""
+    raw = request.headers.get("X-API-Key") or ""
+    via_query = False
+    if not raw and request.GET.get("api_key"):
+        # Deprecated: query strings end up in proxy access logs and referrers.
+        raw, via_query = request.GET["api_key"], True
     if not raw:
         return None, JsonResponse({"detail": "Missing X-API-Key header."}, status=401)
     key = PipelineApiKey.objects.filter(workflow=workflow, prefix=raw[:12]).first()
-    if key is None or key.key_hash != PipelineApiKey.hash_key(raw):
+    if key is None or not hmac.compare_digest(key.key_hash, PipelineApiKey.hash_key(raw)):
         return None, JsonResponse({"detail": "Invalid API key."}, status=403)
+    key.via_query = via_query
     key.last_used = timezone.now()
     key.save(update_fields=["last_used"])
     return (workflow, key), None
@@ -190,7 +164,23 @@ def public_run(request, workflow_uuid):
     if err:
         return err
     workflow, key = resolved
+    response = _public_run(request, workflow, key)
+    if getattr(key, "via_query", False):
+        response["Deprecation"] = "true"
+        response["Link"] = '<X-API-Key header>; rel="alternate"'
+    return response
 
+
+def _validation_error(workflow):
+    from pipelines.validation import validate_workflow
+
+    problems = validate_workflow(workflow)
+    if problems["errors"]:
+        return JsonResponse({"detail": "Workflow has errors.", "validation": problems}, status=400)
+    return None
+
+
+def _public_run(request, workflow, key):
     if request.method == "GET":
         return JsonResponse({
             "pipeline": workflow.name,
@@ -204,6 +194,9 @@ def public_run(request, workflow_uuid):
             raise ValueError
     except ValueError:
         return JsonResponse({"detail": "Body must be a JSON object."}, status=400)
+    invalid = _validation_error(workflow)
+    if invalid:
+        return invalid
 
     run = start_run(workflow.user, workflow, mode="api", inputs=body,
                     triggered_by=f"api:{key.prefix}")
@@ -225,6 +218,7 @@ def public_run(request, workflow_uuid):
             },
         }, status=200 if run.status == "succeeded" else 207)
 
+    run.refresh_from_db(fields=["status"])  # eager mode has already run it
     return JsonResponse(
         {"run_id": run.id, "uuid": str(run.uuid), "status": run.status}, status=202)
 
@@ -250,8 +244,12 @@ def webhook_trigger(request, token):
             return JsonResponse({"detail": "Invalid JSON body."}, status=400)
     else:
         payload = request.POST.dict()
+    invalid = _validation_error(hook.workflow)
+    if invalid:
+        return invalid
 
     run = start_run(hook.workflow.user, hook.workflow, mode="webhook",
                     inputs=payload, triggered_by="webhook")
+    run.refresh_from_db(fields=["status"])
     return JsonResponse(
         {"run_id": run.id, "uuid": str(run.uuid), "status": run.status}, status=202)
