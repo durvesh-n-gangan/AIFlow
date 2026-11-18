@@ -399,6 +399,9 @@ def _execute_inner(run, depth=0):
                 run.outputs = _truncate(_jsonable(outputs), limit)  # D7: keep outputs across the pause
                 if not _transition(run, "waiting", ["running"], outputs=run.outputs):
                     _finish(run, "cancelled")  # a cancel arrived while this node ran
+                else:
+                    log.info("run %s waiting (%s)", run.pk, pause.kind,
+                             extra={"run_id": run.pk, "status": "waiting", "pause_kind": pause.kind})
                 return
             except (BlockError, Exception) as exc:  # noqa: BLE001 — converted to step error
                 _absorb(step, ctx)
@@ -523,3 +526,4 @@ def _finish(run, status, error=""):
     if status == "cancelled":
         _close_open_steps(run, "Run cancelled.")
     _clear_resume_copies(run)
+    log.info("run %s %s", run.pk, status, extra={"run_id": run.pk, "status": status})

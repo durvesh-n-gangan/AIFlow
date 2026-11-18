@@ -11,7 +11,7 @@ case "${1:-web}" in
     python manage.py migrate -v 0
     python manage.py seed_templates >/dev/null 2>&1 || true
     exec gunicorn config.wsgi:application \
-        --bind 0.0.0.0:8000 --workers "${WEB_WORKERS:-3}" --timeout 180 \
+        --bind 0.0.0.0:8000 --workers "${WEB_WORKERS:-3}" --worker-class gthread --threads "${WEB_THREADS:-4}" --timeout 180 \
         --access-logfile - --error-logfile -
     ;;
   worker)

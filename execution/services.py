@@ -5,7 +5,18 @@ start time, so edits made while a run is queued/paused never corrupt it.
 """
 from __future__ import annotations
 
+import logging
+from datetime import timedelta
+
+from django.conf import settings
+from django.db.models import Max
+from django.db.models.functions import Coalesce, Greatest
+from django.utils import timezone
+
 from .models import Run
+
+log = logging.getLogger("aiflow.engine")
+sched_log = logging.getLogger("aiflow.schedules")
 
 
 def snapshot_workflow(workflow) -> dict:
@@ -99,3 +110,59 @@ def enqueue_run(run_id: int):
     from .tasks import run_pipeline_task
 
     run_pipeline_task(run_id)
+
+
+# ---- resilience ---------------------------------------------------------------
+
+def _stale_candidates(cutoff):
+    """Ids of running/cancel_requested runs whose last sign of life (start or
+    any step start/finish) is older than ``cutoff``."""
+    return (Run.objects.filter(status__in=["running", "cancel_requested"], started_at__lt=cutoff)
+            .annotate(last_step=Max(Greatest(Coalesce("steps__finished_at", "steps__started_at"),
+                                              Coalesce("steps__started_at", "steps__finished_at"))))
+            .annotate(last_seen=Coalesce("last_step", "started_at"))
+            .filter(last_seen__lt=cutoff)
+            .values_list("id", flat=True))
+
+
+def reap_stale_runs(now=None) -> int:
+    """Mark runs stuck in ``running`` as failed (worker crash, gunicorn timeout
+    in eager mode). Compare-and-set: a run a live worker just finished is never
+    overwritten. Returns the number of runs reaped."""
+    from .engine import _close_open_steps, _transition
+
+    now = now or timezone.now()
+    cutoff = now - timedelta(seconds=settings.AIFLOW.get("RUN_STALE_AFTER", 1800))
+    reaped = 0
+    for run in Run.objects.filter(id__in=list(_stale_candidates(cutoff))):
+        if _transition(run, "failed", ["running", "cancel_requested"], finished_at=now,
+                       error="Run stalled (worker stopped or timed out) — marked failed by the reaper."):
+            _close_open_steps(run, "Run stalled.")
+            log.warning("reaped stale run %s", run.id, extra={"run_id": run.id})
+            reaped += 1
+    return reaped
+
+
+def fire_due_schedules(now=None) -> int:
+    """Start every enabled schedule whose cron matches ``now`` (UTC minute).
+    ``last_fired`` stores the minute stamp so a restarted/overlapping worker
+    never double-fires; a bad row is logged and skipped. Returns runs started."""
+    from core import cronlite
+    from pipelines.models import Schedule
+
+    now = now or timezone.now()
+    stamp = now.strftime("%Y-%m-%dT%H:%M")
+    fired = 0
+    for sched in Schedule.objects.filter(enabled=True).select_related("workflow", "workflow__user"):
+        try:
+            if sched.last_fired == stamp or not cronlite.matches(sched.cron, now):
+                continue
+            # claim the minute atomically before starting the run
+            if not Schedule.objects.filter(pk=sched.pk).exclude(last_fired=stamp).update(last_fired=stamp):
+                continue
+            start_run(sched.workflow.user, sched.workflow, mode="schedule", inputs=sched.inputs or {},
+                      triggered_by=f"schedule:{sched.name}")
+            fired += 1
+        except Exception:  # noqa: BLE001 — one bad schedule must not kill the tick
+            sched_log.warning("schedule %s (%r) failed to fire", sched.pk, sched.cron, exc_info=True)
+    return fired

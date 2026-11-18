@@ -71,6 +71,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "config.middleware.RequestIdMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -200,4 +201,22 @@ AIFLOW = {
     "SYNC_RUN_TIMEOUT": int(env("SYNC_RUN_TIMEOUT", "120")),  # seconds, API mode ?sync=1
     "HTTP_BLOCK_TIMEOUT": int(env("HTTP_BLOCK_TIMEOUT", "60")),
     "STEP_IO_TRUNCATE": int(env("STEP_IO_TRUNCATE", "20000")),  # chars stored per value
+    # A running run with no step progress for this long is marked failed by
+    # the worker's reaper (crashed/killed worker, gunicorn timeout in eager mode).
+    "RUN_STALE_AFTER": int(env("RUN_STALE_AFTER", "1800")),
+}
+
+# --- Logging: one JSON object per line on stdout (journald / docker logs).
+LOG_LEVEL = env("LOG_LEVEL", "INFO")
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"json": {"()": "config.logging.JsonFormatter"}},
+    "handlers": {"stdout": {"class": "logging.StreamHandler", "formatter": "json"}},
+    "root": {"handlers": ["stdout"], "level": "WARNING"},
+    "loggers": {
+        "aiflow": {"handlers": ["stdout"], "level": LOG_LEVEL, "propagate": False},
+        "django.request": {"handlers": ["stdout"], "level": "WARNING", "propagate": False},
+        "huey": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
+    },
 }
