@@ -4,7 +4,7 @@ The Input block's `fields` config doubles as the run-form schema (browser
 mode) and the API schema (API mode). The engine collects every Output block's
 value into the run's `outputs` dict.
 """
-from ..base import Block, cfg, outp, inp, register
+from ..base import Block, cfg, inp, outp, register
 from ..context import BlockError
 
 

@@ -1,0 +1,70 @@
+# Tooling configuration only — AIFlow is not packaged.
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-p no:cacheprovider --strict-markers"
+timeout = 60
+markers = [
+    "e2e: browser journeys (need playwright + a live server)",
+    "postgres: needs a PostgreSQL DATABASE_URL",
+]
+# Forced before Django imports settings: config/settings.py loads .env with
+# setdefault() and fixes Huey's immediate flag at import time.
+env = [
+    "TASKS_EAGER=true",
+    "DATABASE_URL=",
+    "DEBUG=true",
+    "SECRET_KEY=test-only-secret-key-0123456789abcdefghijklmnopqrstuvwxyz",
+    "CREDENTIAL_ENCRYPTION_KEY=test-only-encryption-key",
+    "ALLOW_SIGNUP=true",
+    "ENABLE_CODE_BLOCK=true",
+    "EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend",
+]
+
+[tool.coverage.run]
+source = ["accounts", "blocks", "config", "connectors", "core", "execution", "frontend",
+          "knowledge_base", "pipelines", "templates_library", "usage"]
+omit = ["*/migrations/*", "config/asgi.py", "config/wsgi.py"]
+
+[tool.coverage.report]
+fail_under = 39
+skip_empty = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+# B904/B905: existing style converts exceptions into user-facing BlockError on purpose.
+ignore = ["B904", "B905"]
+
+[tool.importlinter]
+root_packages = ["accounts", "blocks", "config", "connectors", "core", "execution", "frontend",
+                 "knowledge_base", "pipelines", "templates_library", "usage"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core is framework-free"
+type = "forbidden"
+source_modules = ["core"]
+forbidden_modules = ["django", "rest_framework", "huey", "accounts", "blocks", "config", "connectors",
+                     "execution", "frontend", "knowledge_base", "pipelines", "templates_library", "usage"]
+
+[[tool.importlinter.contracts]]
+name = "blocks are plug-ins (no models, no engine)"
+type = "forbidden"
+source_modules = ["blocks"]
+forbidden_modules = ["execution", "pipelines", "usage", "accounts", "templates_library", "frontend",
+                     "connectors.models", "knowledge_base.models", "knowledge_base.views"]
+
+[[tool.importlinter.contracts]]
+name = "the engine is internal to execution"
+type = "forbidden"
+source_modules = ["accounts", "blocks", "config", "connectors", "core", "frontend", "knowledge_base",
+                  "pipelines", "templates_library", "usage"]
+forbidden_modules = ["execution.engine"]
+allow_indirect_imports = true

@@ -109,7 +109,8 @@ class AgentBlock(Block):
             raise BlockError("No task: set one in the block or wire one in.")
         context = ctx.inputs.get("context")
         if context:
-            task = f"{task}\n\nContext:\n{context if isinstance(context, str) else json.dumps(context, default=str)[:6000]}"
+            ctx_text = context if isinstance(context, str) else json.dumps(context, default=str)[:6000]
+            task = f"{task}\n\nContext:\n{ctx_text}"
         tool_cfg = ctx.config.get("tools") or {}
         tool_list = toolmod.tool_catalog(
             ctx, tool_cfg.get("builtin"), tool_cfg.get("custom"), kb_id=ctx.config.get("kb")
@@ -132,7 +133,8 @@ class MultiAgentBlock(Block):
     key = "multi_agent"
     label = "Multi-Agent"
     category = "Agents"
-    description = "Coordinate several agents: sequential hand-off, supervisor/workers, or a debate that a judge resolves."
+    description = ("Coordinate several agents: sequential hand-off, supervisor/workers, "
+                   "or a debate that a judge resolves.")
     icon = "⁂"
     inputs = [inp("task", "text", required=False)]
     outputs = [outp("answer", "text"), outp("transcript", "json")]

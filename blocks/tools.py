@@ -95,7 +95,8 @@ def run_custom_tool(ctx, tool_def, args):
         template = tool_def.get("body_template") or "{}"
         rendered = template
         for key, value in (args or {}).items():
-            rendered = rendered.replace("{" + key + "}", json.dumps(value)[1:-1] if isinstance(value, str) else json.dumps(value))
+            encoded = json.dumps(value)[1:-1] if isinstance(value, str) else json.dumps(value)
+            rendered = rendered.replace("{" + key + "}", encoded)
         try:
             body = json.loads(rendered)
         except json.JSONDecodeError:

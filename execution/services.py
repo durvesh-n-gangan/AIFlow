@@ -5,8 +5,6 @@ start time, so edits made while a run is queued/paused never corrupt it.
 """
 from __future__ import annotations
 
-from django.conf import settings
-
 from .models import Run
 
 
