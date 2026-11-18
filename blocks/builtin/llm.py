@@ -3,7 +3,7 @@ import json
 import uuid
 
 from ..base import Block, cfg, inp, outp, register
-from ..context import BlockError
+from ..context import BlockError, PauseExecution
 
 
 def _strip_fences(text):
@@ -175,6 +175,8 @@ class ModelCompareBlock(Block):
                     "text": res.get("text") or "",
                     "usage": res.get("usage") or {},
                 })
+            except PauseExecution:
+                raise  # budget gate: pause the run instead of recording an "error"
             except Exception as exc:  # keep comparing the rest
                 ctx.log(f"{label}: {exc}")
                 results.append({"label": label, "error": str(exc)})

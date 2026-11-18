@@ -37,7 +37,9 @@ def _agent_system(role, tool_list):
 
 def run_react_loop(ctx, *, credential, model, role, tool_list, task, temperature=0.7,
                    max_iterations=None):
-    limit = max_iterations or settings.AIFLOW["MAX_AGENT_ITERATIONS"]
+    # The instance-wide setting is a hard ceiling; a block may only go lower.
+    ceiling = int(settings.AIFLOW["MAX_AGENT_ITERATIONS"])
+    limit = min(int(max_iterations or ceiling), ceiling)
     messages = [
         {"role": "system", "content": _agent_system(role, tool_list)},
         {"role": "user", "content": task},
