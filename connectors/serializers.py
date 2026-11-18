@@ -1,7 +1,12 @@
+import re
+
 from rest_framework import serializers
 
 from .models import Credential
 from .registry import PROVIDERS
+
+# bare hostname, optionally with a leading "*." wildcard label
+_HOST_RE = re.compile(r"^(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+$", re.I)
 
 
 class CredentialSerializer(serializers.ModelSerializer):
@@ -26,6 +31,19 @@ class CredentialSerializer(serializers.ModelSerializer):
     def validate_provider(self, value):
         if value not in PROVIDERS:
             raise serializers.ValidationError(f"Unknown provider '{value}'.")
+        return value
+
+    def validate_config(self, value):
+        value = value or {}
+        hosts = value.get("allowed_hosts")
+        if hosts is not None:
+            if not isinstance(hosts, list) or not hosts:
+                raise serializers.ValidationError("allowed_hosts must be a non-empty list of hostnames.")
+            for host in hosts:
+                if not isinstance(host, str) or not _HOST_RE.match(host.strip()):
+                    raise serializers.ValidationError(
+                        f"Invalid host {host!r}: use a bare hostname like api.example.com or *.example.com.")
+            value["allowed_hosts"] = [h.strip().lower() for h in hosts]
         return value
 
     def validate(self, attrs):
