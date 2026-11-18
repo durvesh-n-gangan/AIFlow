@@ -1,7 +1,7 @@
 """AIFlow settings — single-user/small-scale defaults, Postgres-ready."""
 import os
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -99,28 +99,38 @@ TEMPLATES = [
     },
 ]
 
-# --- Database: SQLite by default; set DATABASE_URL=postgres://user:pass@host:5432/db to switch.
-_db_url = env("DATABASE_URL", "")
-if _db_url.startswith(("postgres://", "postgresql://")):
-    _p = urlparse(_db_url)
-    DATABASES = {
-        "default": {
+# --- Database: SQLite by default; set DATABASE_URL=postgres://user:pass@host:5432/db to switch
+# (needs `pip install -r requirements-postgres.txt`). The test suite reads
+# AIFLOW_TEST_DATABASE_URL instead, so a developer's DATABASE_URL never leaks into tests.
+
+def _database_config(url):
+    if url.startswith(("postgres://", "postgresql://")):
+        p = urlparse(url)
+        return {
             "ENGINE": "django.db.backends.postgresql",
-            "NAME": _p.path.lstrip("/"),
-            "USER": _p.username or "",
-            "PASSWORD": _p.password or "",
-            "HOST": _p.hostname or "",
-            "PORT": _p.port or 5432,
+            "NAME": unquote(p.path.lstrip("/")),
+            "USER": unquote(p.username or ""),
+            "PASSWORD": unquote(p.password or ""),
+            "HOST": p.hostname or "",
+            "PORT": p.port or 5432,
+            "OPTIONS": dict(parse_qsl(p.query)),  # e.g. ?sslmode=require
+            "CONN_MAX_AGE": int(env("DB_CONN_MAX_AGE", "60")),
+            "CONN_HEALTH_CHECKS": True,
         }
+    return {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": DATA_DIR / "db.sqlite3",
+        "OPTIONS": {
+            # web + worker share one file: WAL lets readers run during a write,
+            # IMMEDIATE takes the write lock up front instead of failing mid-transaction.
+            "timeout": 20,
+            "transaction_mode": "IMMEDIATE",
+            "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=20000;",
+        },
     }
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": DATA_DIR / "db.sqlite3",
-            "OPTIONS": {"timeout": 20},
-        }
-    }
+
+
+DATABASES = {"default": _database_config(env("AIFLOW_TEST_DATABASE_URL", "") or env("DATABASE_URL", ""))}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},

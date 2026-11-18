@@ -28,6 +28,14 @@ class CredentialSerializer(serializers.ModelSerializer):
         provider = PROVIDERS.get(obj.provider)
         return sorted(provider.capabilities) if provider else []
 
+    def validate_name(self, value):
+        clash = Credential.objects.filter(user=self.context["request"].user, name=value)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError("You already have a credential with this name.")
+        return value
+
     def validate_provider(self, value):
         if value not in PROVIDERS:
             raise serializers.ValidationError(f"Unknown provider '{value}'.")

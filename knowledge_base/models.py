@@ -51,6 +51,7 @@ class Document(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [models.Index(fields=["kb", "-created_at"], name="doc_kb_created_idx")]
 
     def __str__(self):
         return self.title or f"Document {self.pk}"

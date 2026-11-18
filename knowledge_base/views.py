@@ -1,18 +1,30 @@
+from django.db.models import Count, IntegerField, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from execution.tasks import ingest_document_task
 
-from .models import Document, KnowledgeBase
+from .models import Chunk, Document, KnowledgeBase
 from .serializers import DocumentSerializer, KnowledgeBaseSerializer
+
+
+def _count(model):
+    """Per-KB row count as a scalar subquery (avoids join fan-out)."""
+    rows = (model.objects.filter(kb=OuterRef("pk")).order_by().values("kb")
+            .annotate(n=Count("pk")).values("n"))
+    return Coalesce(Subquery(rows, output_field=IntegerField()), 0)
 
 
 class KnowledgeBaseViewSet(viewsets.ModelViewSet):
     serializer_class = KnowledgeBaseSerializer
 
     def get_queryset(self):
-        return KnowledgeBase.objects.filter(user=self.request.user)
+        qs = KnowledgeBase.objects.filter(user=self.request.user)
+        if self.action == "list":
+            qs = qs.annotate(document_total=_count(Document), chunk_sum=_count(Chunk))
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)

@@ -37,6 +37,17 @@ def month_spend(user, workflow=None) -> float:
     return qs.aggregate(total=Sum("cost"))["total"] or 0.0
 
 
+def month_spend_by_scope(user) -> dict:
+    """This month's spend for every scope in one grouped query:
+    ``{workflow_id: total, ..., None: account_total}``."""
+    start, end = month_bounds()
+    rows = list(UsageRecord.objects.filter(user=user, created_at__gte=start, created_at__lt=end)
+                .order_by().values("workflow_id").annotate(total=Sum("cost")))
+    spend = {r["workflow_id"]: r["total"] or 0.0 for r in rows if r["workflow_id"] is not None}
+    spend[None] = sum(r["total"] or 0.0 for r in rows)
+    return spend
+
+
 def applicable_limits(user, workflow=None):
     scope = Q(workflow__isnull=True)
     if workflow is not None:

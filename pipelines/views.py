@@ -1,6 +1,6 @@
 import json
 
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view
@@ -31,8 +31,10 @@ def blocks_spec(request):
 class WorkflowViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = Workflow.objects.filter(user=self.request.user)
-        if self.action == "list" and self.request.query_params.get("archived") != "1":
-            qs = qs.filter(is_archived=False)
+        if self.action == "list":
+            if self.request.query_params.get("archived") != "1":
+                qs = qs.filter(is_archived=False)
+            qs = qs.annotate(node_total=Count("nodes"))
         return qs
 
     def get_serializer_class(self):

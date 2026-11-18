@@ -49,7 +49,6 @@ Requires Python 3.11+.
 pip install -r requirements.txt
 cp .env.example .env       # set SECRET_KEY + CREDENTIAL_ENCRYPTION_KEY (see file)
 
-python manage.py makemigrations accounts connectors pipelines execution knowledge_base usage templates_library
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py seed_templates    # optional: install the 4 starter templates
@@ -60,8 +59,8 @@ python manage.py runserver
 Open http://127.0.0.1:8000/, sign in, add a credential under **Credentials**,
 then create a pipeline (or instantiate a template and wire your key in).
 
-> Migrations are generated on your machine (`makemigrations` above) rather
-> than shipped, so the schema always matches your Django version.
+> Migrations ship with the code and are applied with `migrate`; never run
+> `makemigrations` on a server (see `docs/adr/0004-commit-migrations.md`).
 
 ### Background worker (optional)
 
@@ -120,7 +119,8 @@ docker compose up -d --build
 That starts a `web` container on :8000 and a `worker` container sharing one
 data volume. Put your panel's proxy (or any reverse proxy) in front for the
 domain + HTTPS. Note both containers write to the same SQLite files — fine at
-personal scale; set `DATABASE_URL` to Postgres if you ever push it harder.
+personal scale; set `DATABASE_URL` to Postgres if you ever push it harder
+(`pip install -r requirements-postgres.txt` adds the driver).
 
 ## Deploying a pipeline as an API
 

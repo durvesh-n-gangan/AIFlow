@@ -58,3 +58,16 @@ Build graphs with `tests/factories.py` helpers (`input_node`, `output_node`,
 
 Migrations are committed. Never generate them at deploy time. CI fails if
 `makemigrations --check` finds model changes without a migration.
+
+## Running the suite on PostgreSQL
+
+The suite ignores `DATABASE_URL` (pytest-env blanks it). Point it at a
+throwaway Postgres database with `AIFLOW_TEST_DATABASE_URL` instead:
+
+```bash
+pip install -r requirements-postgres.txt
+AIFLOW_TEST_DATABASE_URL=postgres://aiflow:aiflow@localhost:5432/aiflow .venv/bin/python -m pytest -q
+```
+
+pytest-django creates and drops a `test_`-prefixed database, so the role needs
+`CREATEDB`. CI runs this against `postgres:16`.

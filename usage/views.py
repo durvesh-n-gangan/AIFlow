@@ -8,7 +8,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from .models import BudgetLimit, UsageRecord
-from .services import month_spend
+from .services import month_spend, month_spend_by_scope
 
 
 @api_view(["GET"])
@@ -74,7 +74,10 @@ class BudgetLimitSerializer(serializers.ModelSerializer):
                   "current_spend", "created_at"]
 
     def get_current_spend(self, obj):
-        return round(month_spend(obj.user, workflow=obj.workflow), 4)
+        by_scope = self.context.get("month_spend")  # precomputed for lists
+        if by_scope is not None:
+            return round(by_scope.get(obj.workflow_id, 0.0), 4)
+        return round(month_spend(obj.user_id, workflow=obj.workflow_id), 4)
 
     def validate_monthly_limit_usd(self, value):
         if value <= 0:
@@ -86,12 +89,28 @@ class BudgetLimitSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Not your workflow.")
         return value
 
+    def validate(self, attrs):
+        workflow = attrs["workflow"] if "workflow" in attrs else getattr(self.instance, "workflow", None)
+        clash = BudgetLimit.objects.filter(user=self.context["request"].user, workflow=workflow)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            scope = "this pipeline" if workflow else "the account"
+            raise serializers.ValidationError({"workflow": f"A budget for {scope} already exists — edit it instead."})
+        return attrs
+
 
 class BudgetLimitViewSet(viewsets.ModelViewSet):
     serializer_class = BudgetLimitSerializer
 
     def get_queryset(self):
         return BudgetLimit.objects.filter(user=self.request.user).select_related("workflow")
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        if self.action == "list":
+            ctx["month_spend"] = month_spend_by_scope(self.request.user)
+        return ctx
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)

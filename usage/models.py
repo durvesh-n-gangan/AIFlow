@@ -23,6 +23,10 @@ class UsageRecord(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [  # month_spend / dashboard: user (+ workflow) over a created_at range
+            models.Index(fields=["user", "created_at"], name="usage_user_created_idx"),
+            models.Index(fields=["workflow", "created_at"], name="usage_wf_created_idx"),
+        ]
 
 
 class BudgetLimit(models.Model):
@@ -38,7 +42,11 @@ class BudgetLimit(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        unique_together = [("user", "workflow")]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "workflow"], name="uniq_workflow_budget"),
+            models.UniqueConstraint(fields=["user"], condition=models.Q(workflow__isnull=True),
+                                    name="uniq_account_budget"),
+        ]
 
     def __str__(self):
         scope = self.workflow.name if self.workflow else "account"

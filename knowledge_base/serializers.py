@@ -15,10 +15,20 @@ class KnowledgeBaseSerializer(serializers.ModelSerializer):
         read_only_fields = ["dim", "created_at"]
 
     def get_document_count(self, obj):
-        return obj.documents.count()
+        n = getattr(obj, "document_total", None)  # annotated by the list queryset
+        return n if n is not None else obj.documents.count()
 
     def get_chunk_total(self, obj):
-        return obj.chunks.count()
+        n = getattr(obj, "chunk_sum", None)
+        return n if n is not None else obj.chunks.count()
+
+    def validate_name(self, value):
+        clash = KnowledgeBase.objects.filter(user=self.context["request"].user, name=value)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError("You already have a knowledge base with this name.")
+        return value
 
     def validate_credential(self, value):
         if value is not None and value.user_id != self.context["request"].user.id:

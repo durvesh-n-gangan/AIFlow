@@ -69,4 +69,10 @@ _DEFAULT = NumpyStore()
 
 
 def get_store():
-    return _DEFAULT
+    """The configured backend: ``AIFLOW["VECTOR_STORE"]`` is a dotted path to a
+    class with ``search(kb, query_vec, top_k, min_score)``; unset = NumpyStore."""
+    from django.conf import settings
+    from django.utils.module_loading import import_string
+
+    path = settings.AIFLOW.get("VECTOR_STORE")
+    return import_string(path)() if path else _DEFAULT

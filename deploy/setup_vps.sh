@@ -75,8 +75,6 @@ fi
 
 echo "==> [4/7] Database + static files"
 cd "$APP_DIR"
-sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py makemigrations -v 0 \
-    accounts connectors pipelines execution knowledge_base usage templates_library || true
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py migrate -v 0
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py collectstatic -v 0 --noinput
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py seed_templates >/dev/null || true

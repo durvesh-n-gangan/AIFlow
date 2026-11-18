@@ -50,6 +50,11 @@ class Run(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "-created_at"], name="run_user_created_idx"),  # runs list
+            models.Index(fields=["workflow", "-created_at"], name="run_wf_created_idx"),  # ?workflow=
+            models.Index(fields=["status", "started_at"], name="run_status_started_idx"),  # reaper
+        ]
 
     def __str__(self):
         return f"Run #{self.id} {self.workflow_name} [{self.status}]"
