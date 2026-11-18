@@ -30,7 +30,7 @@ source = ["accounts", "blocks", "config", "connectors", "core", "execution", "fr
 omit = ["*/migrations/*", "config/asgi.py", "config/wsgi.py"]
 
 [tool.coverage.report]
-fail_under = 39
+fail_under = 60
 skip_empty = true
 
 [tool.ruff]

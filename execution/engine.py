@@ -15,10 +15,12 @@ Design notes
   instead of re-running them.
 """
 import json
+import logging
 import time
 import traceback
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 from blocks import registry as block_registry
@@ -26,6 +28,10 @@ from blocks.context import BlockError, Ctx, PauseExecution, Services
 from connectors.models import Credential
 from connectors.registry import ProviderError, get_provider
 from core.dag import CycleError, topo_sort, upstream_map
+
+log = logging.getLogger("aiflow.engine")
+
+GENERIC_ERROR = "Internal error while executing this run — see the server logs."
 
 
 def _truncate(value, limit):
@@ -138,9 +144,14 @@ def build_services(run, user, depth=0):
         max_depth = settings.AIFLOW["MAX_SUBWORKFLOW_DEPTH"]
         if sub_depth > max_depth:
             raise BlockError(f"Sub-workflow nesting deeper than {max_depth} levels — possible recursion.")
-        workflow = Workflow.objects.filter(id=workflow_id, user=user).first()
-        if workflow is None:
-            workflow = Workflow.objects.filter(uuid__iexact=str(workflow_id), user=user).first()
+        workflow = None
+        if str(workflow_id).isdigit():
+            workflow = Workflow.objects.filter(id=int(workflow_id), user=user).first()
+        else:
+            try:
+                workflow = Workflow.objects.filter(uuid=str(workflow_id), user=user).first()
+            except (ValueError, ValidationError):
+                workflow = None
         if workflow is None:
             raise BlockError("Sub-workflow not found.")
         from .models import Run
@@ -153,6 +164,16 @@ def build_services(run, user, depth=0):
         )
         _execute(sub_run, depth=sub_depth)
         sub_run.refresh_from_db()
+        if sub_run.status == "waiting":
+            # Pauses can't bubble up through a block call: close the child
+            # instead of leaving an orphaned waiting run behind (D8).
+            kind = sub_run.steps.filter(status="waiting").values_list("pause_kind", flat=True).first()
+            if _transition(sub_run, "cancelled", ["waiting"], finished_at=timezone.now(),
+                           error="Paused inside a sub-workflow (not supported)."):
+                _close_open_steps(sub_run, "Run cancelled: sub-workflows cannot pause.")
+            raise BlockError(
+                f"Sub-workflow “{workflow.name}” paused for {kind or 'input'} — approvals and budget "
+                "pauses inside sub-workflows aren't supported; move the Approval block into this pipeline.")
         if sub_run.status == "succeeded":
             return sub_run.outputs or {}
         raise BlockError(f"Sub-workflow “{workflow.name}” {sub_run.status}: {sub_run.error or 'see its run log'}")
@@ -176,7 +197,7 @@ def build_services(run, user, depth=0):
         return items[-int(max_items):]
 
     user_settings = {}
-    us = getattr(user, "settings", None)
+    us = getattr(user, "aiflow_settings", None)
     if us is not None:
         user_settings = dict(us.defaults or {})
 
@@ -203,6 +224,29 @@ def execute_run(run_id):
 
 
 def _execute(run, depth=0):
+    """Run (or resume) ``run``. Never raises: anything unexpected marks the run
+    failed with a generic message; the traceback goes to the log and the
+    running step's log, never to ``run.error`` (which API callers see)."""
+    try:
+        _execute_inner(run, depth)
+    except Exception:  # noqa: BLE001 — containment boundary
+        log.exception("Run %s crashed", run.pk)
+        try:
+            from .models import RunStep
+
+            tb = traceback.format_exc()[-4000:]
+            for step in RunStep.objects.filter(run=run, status="running"):
+                step.status = "failed"
+                step.error = "Internal error."
+                step.logs = ((step.logs + "\n") if step.logs else "") + tb
+                step.finished_at = timezone.now()
+                step.save()
+            _finish(run, "failed", error=GENERIC_ERROR)
+        except Exception:  # noqa: BLE001
+            log.exception("Could not mark run %s as failed", run.pk)
+
+
+def _execute_inner(run, depth=0):
     from pipelines.models import Variable
 
     from .models import RunStep
@@ -210,11 +254,9 @@ def _execute(run, depth=0):
     block_registry.load_builtin()
     limit = settings.AIFLOW["STEP_IO_TRUNCATE"]
 
-    run.status = "running"
-    if not run.started_at:
-        run.started_at = timezone.now()
-    run.error = ""
-    run.save(update_fields=["status", "started_at", "error"])
+    if not _transition(run, "running", ["queued", "waiting"],
+                       started_at=run.started_at or timezone.now(), error=""):
+        return  # cancelled (or picked up by someone else) before we started
 
     graph = run.graph or {}
     nodes = {n["uid"]: n for n in graph.get("nodes", [])}
@@ -239,14 +281,16 @@ def _execute(run, depth=0):
 
     services = build_services(run, run.user, depth)
 
-    # Existing steps (resume) — replay succeeded outputs, find the paused step.
+    # Existing steps (resume) — replay succeeded outputs (the un-truncated copy
+    # when one was kept), find the paused step.
     steps = {s.node_uid: s for s in run.steps.all()}
     emitted = {}      # (node_uid, port) -> value
     done, skipped = set(), set()
     for uid, step in steps.items():
         if step.status == "succeeded":
             done.add(uid)
-            for port, value in (step.output or {}).items():
+            source = step.output_full if step.output_full is not None else step.output
+            for port, value in (source or {}).items():
                 emitted[(uid, port)] = value
         elif step.status == "skipped":
             skipped.add(uid)
@@ -261,6 +305,7 @@ def _execute(run, depth=0):
         # cooperative cancellation
         run.refresh_from_db(fields=["status", "budget_override"])
         if run.status == "cancel_requested":
+            run.outputs = _truncate(_jsonable(outputs), limit)
             _finish(run, "cancelled")
             return
 
@@ -273,6 +318,7 @@ def _execute(run, depth=0):
         if block is None:
             step.status = "failed"
             step.error = f"Unknown block type: {node['type']}"
+            step.finished_at = timezone.now()
             step.save()
             _finish(run, "failed", error=step.error)
             return
@@ -307,7 +353,8 @@ def _execute(run, depth=0):
         # ---- run with retries ---------------------------------------------
         config = node.get("config") or {}
         retries = int(config.get("_retries") or 0)
-        delay = float(config.get("_retry_delay") or 2)
+        delay = config.get("_retry_delay")
+        delay = 2.0 if delay in (None, "") else float(delay)
         approval = step.approval if step.status == "waiting" else None
 
         step.status = "running"
@@ -334,8 +381,9 @@ def _execute(run, depth=0):
                 step.pause_payload = _jsonable(pause.payload)
                 step.save()
                 _aggregate(run)
-                run.status = "waiting"
-                run.save(update_fields=["status"])
+                run.outputs = _truncate(_jsonable(outputs), limit)  # D7: keep outputs across the pause
+                if not _transition(run, "waiting", ["running"], outputs=run.outputs):
+                    _finish(run, "cancelled")  # a cancel arrived while this node ran
                 return
             except (BlockError, Exception) as exc:  # noqa: BLE001 — converted to step error
                 _absorb(step, ctx)
@@ -355,7 +403,10 @@ def _execute(run, depth=0):
             step.finished_at = timezone.now()
             step.save()
             _aggregate(run)
-            _finish(run, "failed", error=f"{step.name}: {failure}")
+            reason = (str(failure) if isinstance(failure, BlockError)
+                      else f"unexpected {failure.__class__.__name__} — see the step log")
+            run.outputs = _truncate(_jsonable(outputs), limit)
+            _finish(run, "failed", error=f"{step.name}: {reason}")
             return
 
         # ---- success --------------------------------------------------------
@@ -366,8 +417,12 @@ def _execute(run, depth=0):
             from blocks.builtin.io import OutputBlock
 
             outputs[OutputBlock.output_key(node)] = result.get("value")
+        stored = _truncate(result, limit)
         step.status = "succeeded"
-        step.output = _truncate(result, limit)
+        step.output = stored
+        # Keep an exact copy while the run is in flight so a resume after a
+        # pause replays real values, not truncated ones (cleared on finish).
+        step.output_full = result if stored != result else None
         step.pause_kind = ""
         step.pause_payload = {}
         step.finished_at = timezone.now()
@@ -403,9 +458,53 @@ def _aggregate(run):
     run.save(update_fields=["total_prompt_tokens", "total_completion_tokens", "total_cost"])
 
 
+# --------------------------------------------------------------------------
+# Status transitions — every write is compare-and-set so a cancel request,
+# the stale-run reaper and a live worker can never overwrite each other.
+# --------------------------------------------------------------------------
+
+def _transition(run, to, from_states, **fields):
+    """Move ``run`` to ``to`` only if it is currently in ``from_states``.
+    Returns True when this call won the race."""
+    from .models import Run
+
+    updated = Run.objects.filter(pk=run.pk, status__in=list(from_states)).update(status=to, **fields)
+    if updated:
+        run.status = to
+        for key, value in fields.items():
+            setattr(run, key, value)
+    return bool(updated)
+
+
+def _close_open_steps(run, reason):
+    from .models import RunStep
+
+    RunStep.objects.filter(run=run, status__in=["pending", "running", "waiting"]).update(
+        status="failed", error=reason, finished_at=timezone.now())
+
+
+def _clear_resume_copies(run):
+    from .models import RunStep
+
+    RunStep.objects.filter(run=run, output_full__isnull=False).update(output_full=None)
+
+
 def _finish(run, status, error=""):
-    run.status = status
+    """Terminal transition from ``running``. If a cancel request arrived while
+    the last node ran, the run ends ``cancelled`` instead of overwriting it."""
+    now = timezone.now()
+    fields = {"finished_at": now, "outputs": run.outputs or {}}
     if error:
-        run.error = error[:4000]
-    run.finished_at = timezone.now()
-    run.save(update_fields=["status", "error", "finished_at", "outputs"])
+        fields["error"] = error[:4000]
+    from_states = ["running", "cancel_requested"] if status == "cancelled" else ["running"]
+    if not _transition(run, status, from_states, **fields):
+        run.refresh_from_db(fields=["status"])
+        if run.status != "cancel_requested":
+            return  # already terminal (e.g. reaped) — never overwrite
+        if not _transition(run, "cancelled", ["cancel_requested"], finished_at=now,
+                           outputs=run.outputs or {}):
+            return
+        status = "cancelled"
+    if status == "cancelled":
+        _close_open_steps(run, "Run cancelled.")
+    _clear_resume_copies(run)

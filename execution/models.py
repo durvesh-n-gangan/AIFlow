@@ -79,6 +79,9 @@ class RunStep(models.Model):
 
     input = models.JSONField(default=dict, blank=True)
     output = models.JSONField(default=dict, blank=True)
+    # Exact copy of ``output`` kept only while the run is in flight and only
+    # when ``output`` had to be truncated — resume replays this (D7).
+    output_full = models.JSONField(null=True, blank=True)
     logs = models.TextField(blank=True, default="")
     error = models.TextField(blank=True, default="")
 

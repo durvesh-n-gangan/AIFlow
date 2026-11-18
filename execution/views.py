@@ -17,7 +17,7 @@ from rest_framework.response import Response
 
 from .models import Run
 from .serializers import RunDetailSerializer, RunListSerializer
-from .services import enqueue_run, start_run
+from .services import cancel_run, enqueue_run, start_run
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -99,13 +99,8 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
         run = self.get_object()
         if run.status in TERMINAL:
             return Response({"detail": "Run already finished."}, status=400)
-        if run.status in ("queued", "waiting"):
-            run.status = "cancelled"
-            run.finished_at = timezone.now()
-            run.save(update_fields=["status", "finished_at"])
-        else:  # running — engine polls for this between steps
-            run.status = "cancel_requested"
-            run.save(update_fields=["status"])
+        cancel_run(run)
+        run.refresh_from_db()
         return Response(RunDetailSerializer(run).data)
 
     @action(detail=True, methods=["post"])

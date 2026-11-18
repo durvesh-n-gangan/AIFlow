@@ -32,6 +32,20 @@ def start_run(user, workflow, *, mode="manual", inputs=None, triggered_by="",
     return run
 
 
+def cancel_run(run) -> bool:
+    """Cancel a run. Queued/waiting runs end immediately (and their open steps
+    are closed); a running run gets ``cancel_requested`` and the engine stops
+    before its next node. Returns False if the run had already finished."""
+    from django.utils import timezone
+
+    from .engine import _close_open_steps, _transition
+
+    if _transition(run, "cancelled", ["queued", "waiting"], finished_at=timezone.now()):
+        _close_open_steps(run, "Run cancelled.")
+        return True
+    return _transition(run, "cancel_requested", ["running"])
+
+
 def enqueue_run(run_id: int):
     """Queue a run. With ``TASKS_EAGER`` (Huey immediate mode) this executes
     synchronously in-process; with a worker it lands on the queue. The call is
