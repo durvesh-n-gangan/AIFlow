@@ -201,3 +201,23 @@ def test_every_editor_dialog_opens(page, pipeline):
     expect(modal.get_by_placeholder("key")).to_be_visible()
     modal.get_by_role("button", name="✕").last.click()
     expect(modal.get_by_placeholder("key")).to_have_count(0)
+
+
+@pytest.mark.parametrize("path, button", [
+    ("/credentials/", "+ Add credential"), ("/knowledge/", "+ New knowledge base"), ("editor", "Validate")])
+def test_buttons_wait_for_the_data_they_need(page, pipeline, path, button):
+    """On a slow connection a click must not open a dialog with empty lists, or do nothing."""
+    if path == "editor":
+        path = f"/pipelines/{pipeline('Slow', [input_node()], [])['uuid']}/edit/"
+    held = []
+    page.route("**/api/**", lambda route: held.append(route))
+    page.goto(path)
+    target = page.get_by_role("button", name=button)
+    expect(target).to_be_disabled()
+    for route in held:
+        route.continue_()
+    page.unroute("**/api/**")
+    target.click()
+    expect(page.locator(".modal")).to_be_visible()
+    if path == "/credentials/":
+        page.get_by_label("Provider").select_option("openai_compatible", timeout=5_000)

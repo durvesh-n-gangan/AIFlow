@@ -523,6 +523,7 @@
     document.getElementById("btn-deploy").addEventListener("click", openDeploy);
     document.getElementById("btn-versions").addEventListener("click", openVersions);
     document.getElementById("btn-export").addEventListener("click", doExport);
+    document.querySelectorAll(".edit-topbar button").forEach(function (b) { b.disabled = false; });
 
     window.addEventListener("keydown", function (e) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {

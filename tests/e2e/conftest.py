@@ -152,6 +152,7 @@ def account(page):
     page.get_by_label("Password (again)").fill(PASSWORD)
     page.get_by_role("button", name="Create account").click()
     page.get_by_role("heading", name="Pipelines").wait_for()
+    page.wait_for_load_state()  # the heading shows before the scripts below it have run
     return SimpleNamespace(name=name, password=PASSWORD)
 
 
