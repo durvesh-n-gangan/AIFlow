@@ -130,6 +130,9 @@ Create a key in the editor (**Deploy → API**), then:
 # discover the input/output schema
 curl -H "X-API-Key: pk_…" https://your-host/api/run/<workflow-uuid>/
 
+# OpenAPI 3.1 document for this pipeline, for client generators
+curl -H "X-API-Key: pk_…" https://your-host/api/run/<workflow-uuid>/openapi.json
+
 # run and wait for the result (up to SYNC_RUN_TIMEOUT seconds)
 curl -X POST "https://your-host/api/run/<workflow-uuid>/?sync=1" \
   -H "X-API-Key: pk_…" -H "Content-Type: application/json" \
@@ -139,6 +142,11 @@ curl -X POST "https://your-host/api/run/<workflow-uuid>/?sync=1" \
 Webhooks are similar but unauthenticated-by-URL-secrecy: **Deploy → Webhook**
 gives you `https://your-host/hooks/<token>/`; the POSTed JSON becomes the
 trigger payload (`{{trigger.*}}` and Input-block fields).
+
+Signed-in users can browse the whole REST API at `/api/docs/`; the raw OpenAPI
+document is at `/api/schema/`. Errors are `{"detail": "…"}`, or
+`{"field": ["…"]}` for invalid fields. `GET /api/runs/` is cursor-paginated:
+`{next, previous, results}`, 50 per page (`?page_size=` up to 200).
 
 ## Architecture notes
 

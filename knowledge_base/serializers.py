@@ -14,11 +14,11 @@ class KnowledgeBaseSerializer(serializers.ModelSerializer):
                   "document_count", "chunk_total", "created_at"]
         read_only_fields = ["dim", "created_at"]
 
-    def get_document_count(self, obj):
+    def get_document_count(self, obj) -> int:
         n = getattr(obj, "document_total", None)  # annotated by the list queryset
         return n if n is not None else obj.documents.count()
 
-    def get_chunk_total(self, obj):
+    def get_chunk_total(self, obj) -> int:
         n = getattr(obj, "chunk_sum", None)
         return n if n is not None else obj.chunks.count()
 

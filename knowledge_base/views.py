@@ -1,13 +1,17 @@
 from django.db.models import Count, IntegerField, OuterRef, Subquery
 from django.db.models.functions import Coalesce
-from rest_framework import viewsets
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from config.api import ErrorSerializer
 from execution.tasks import ingest_document_task
 
 from .models import Chunk, Document, KnowledgeBase
 from .serializers import DocumentSerializer, KnowledgeBaseSerializer
+
+_DOC_ID = OpenApiParameter("doc_id", int, "path")
 
 
 def _count(model):
@@ -18,6 +22,7 @@ def _count(model):
 
 
 class KnowledgeBaseViewSet(viewsets.ModelViewSet):
+    queryset = KnowledgeBase.objects.none()  # model hint for the API schema; see get_queryset
     serializer_class = KnowledgeBaseSerializer
 
     def get_queryset(self):
@@ -31,6 +36,14 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
 
     # ---- documents ----------------------------------------------------------
 
+    @extend_schema(methods=["GET"], responses=DocumentSerializer(many=True))
+    @extend_schema(
+        methods=["POST"], description="Send exactly one of `file` (multipart), `url` or `text`.",
+        request=inline_serializer("DocumentCreate", {
+            "title": serializers.CharField(required=False), "file": serializers.FileField(required=False),
+            "url": serializers.URLField(required=False), "text": serializers.CharField(required=False),
+        }),
+        responses={201: DocumentSerializer, 400: ErrorSerializer})
     @action(detail=True, methods=["get", "post"])
     def documents(self, request, pk=None):
         kb = self.get_object()
@@ -59,6 +72,7 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
         ingest_document_task(doc.id)
         return Response(DocumentSerializer(doc).data, status=201)
 
+    @extend_schema(responses={204: None}, parameters=[_DOC_ID])
     @action(detail=True, methods=["delete"], url_path=r"documents/(?P<doc_id>[0-9]+)")
     def delete_document(self, request, pk=None, doc_id=None):
         kb = self.get_object()
@@ -67,6 +81,7 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
             return Response({"detail": "Not found."}, status=404)
         return Response(status=204)
 
+    @extend_schema(request=None, responses=DocumentSerializer, parameters=[_DOC_ID])
     @action(detail=True, methods=["post"],
             url_path=r"documents/(?P<doc_id>[0-9]+)/reindex")
     def reindex_document(self, request, pk=None, doc_id=None):
@@ -81,6 +96,16 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
 
     # ---- retrieval ----------------------------------------------------------
 
+    @extend_schema(
+        parameters=[OpenApiParameter("q", str, required=True), OpenApiParameter("top_k", int, default=4)],
+        responses={200: inline_serializer("SearchResults", {
+            "query": serializers.CharField(),
+            "results": inline_serializer("SearchHit", {
+                "text": serializers.CharField(), "score": serializers.FloatField(),
+                "document": serializers.CharField(), "document_id": serializers.IntegerField(),
+                "index": serializers.IntegerField(),
+            }, many=True),
+        }), 400: ErrorSerializer})
     @action(detail=True, methods=["get"])
     def search(self, request, pk=None):
         from .ingest import search as kb_search

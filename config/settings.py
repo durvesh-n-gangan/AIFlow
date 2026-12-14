@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlparse
 
+from .api_description import API_DESCRIPTION
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
@@ -58,6 +60,8 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "drf_spectacular",
+    "drf_spectacular_sidecar",
     "huey.contrib.djhuey",
     "accounts",
     "connectors",
@@ -170,6 +174,33 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
     + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# --- API docs: /api/schema/ (OpenAPI 3.1) and /api/docs/. Swagger UI is served
+# from our own static files (sidecar), never a CDN.
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AIFlow API",
+    "DESCRIPTION": API_DESCRIPTION,
+    "VERSION": "1.0.0",
+    "OAS_VERSION": "3.1.0",
+    "SCHEMA_PATH_PREFIX": "/api/",
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "config.api.document_errors",
+        "execution.openapi.add_public_endpoints",
+    ],
+    "ENUM_NAME_OVERRIDES": {
+        "RunStatusEnum": "execution.models.Run.STATUS",
+        "RunModeEnum": "execution.models.Run.MODE",
+        "RunStepStatusEnum": "execution.models.RunStep.STATUS",
+        "DocumentStatusEnum": "knowledge_base.models.Document.STATUSES",
+    },
 }
 
 # --- Background tasks: Huey on SQLite (zero extra infrastructure).

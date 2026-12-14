@@ -136,8 +136,8 @@ def _waiting_run(user):
 
 def test_runs_list_detail_and_controls(api_client, user):
     run = _waiting_run(user)
-    assert [r["id"] for r in api_client.get("/api/runs/?status=waiting").json()] == [run.id]
-    assert api_client.get(f"/api/runs/?workflow={run.workflow_id}").json()[0]["status"] == "waiting"
+    assert [r["id"] for r in api_client.get("/api/runs/?status=waiting").json()["results"]] == [run.id]
+    assert api_client.get(f"/api/runs/?workflow={run.workflow_id}").json()["results"][0]["status"] == "waiting"
     detail = api_client.get(f"/api/runs/{run.id}/").json()
     assert {s["node_uid"] for s in detail["steps"]} == {"in", "a"}
     assert api_client.post(f"/api/runs/{run.id}/approve/", {"decision": "maybe"}, format="json").status_code == 400

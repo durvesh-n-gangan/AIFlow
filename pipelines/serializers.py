@@ -13,7 +13,7 @@ class WorkflowListSerializer(serializers.ModelSerializer):
         fields = ["id", "uuid", "name", "description", "is_archived", "node_count", "created_at", "updated_at"]
         read_only_fields = ["uuid", "created_at", "updated_at"]
 
-    def get_node_count(self, obj):
+    def get_node_count(self, obj) -> int:
         n = getattr(obj, "node_total", None)  # annotated by the list queryset
         return n if n is not None else obj.nodes.count()
 
@@ -26,7 +26,7 @@ class WorkflowDetailSerializer(serializers.ModelSerializer):
         fields = ["id", "uuid", "name", "description", "is_archived", "graph", "created_at", "updated_at"]
         read_only_fields = ["uuid", "created_at", "updated_at"]
 
-    def get_graph(self, obj):
+    def get_graph(self, obj) -> dict:
         return obj.graph()
 
 

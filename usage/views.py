@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.db.models import Count, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -11,6 +12,36 @@ from .models import BudgetLimit, UsageRecord
 from .services import month_spend, month_spend_by_scope
 
 
+class UsageSpendSerializer(serializers.Serializer):
+    """Schema only. Cost is null when no call in the group has a known price."""
+
+    cost = serializers.FloatField(allow_null=True)
+    prompt = serializers.IntegerField()
+    completion = serializers.IntegerField()
+
+
+class UsageRollupSerializer(UsageSpendSerializer):
+    label = serializers.CharField()
+    calls = serializers.IntegerField()
+
+
+class UsageDaySerializer(UsageSpendSerializer):
+    day = serializers.DateField()
+
+
+@extend_schema(
+    parameters=[OpenApiParameter("days", int, default=30, description="1 to 365.")],
+    responses=inline_serializer("UsageSummary", {
+        "days": serializers.IntegerField(),
+        "totals": inline_serializer("UsageTotals", {
+            "prompt_tokens": serializers.IntegerField(), "completion_tokens": serializers.IntegerField(),
+            "cost": serializers.FloatField(), "calls": serializers.IntegerField(),
+            "unpriced_calls": serializers.IntegerField(help_text="Calls to models with no known price."),
+            "runs": serializers.IntegerField(),
+        }),
+        "by_provider": UsageRollupSerializer(many=True), "by_model": UsageRollupSerializer(many=True),
+        "by_workflow": UsageRollupSerializer(many=True), "by_day": UsageDaySerializer(many=True),
+    }))
 @api_view(["GET"])
 def summary(request):
     """Aggregates for the usage dashboard. ?days=30 (1–365)."""
@@ -65,7 +96,7 @@ def summary(request):
 
 
 class BudgetLimitSerializer(serializers.ModelSerializer):
-    workflow_name = serializers.CharField(source="workflow.name", read_only=True)
+    workflow_name = serializers.CharField(source="workflow.name", read_only=True, allow_null=True)
     current_spend = serializers.SerializerMethodField()
 
     class Meta:
@@ -73,7 +104,7 @@ class BudgetLimitSerializer(serializers.ModelSerializer):
         fields = ["id", "workflow", "workflow_name", "monthly_limit_usd",
                   "current_spend", "created_at"]
 
-    def get_current_spend(self, obj):
+    def get_current_spend(self, obj) -> float:
         by_scope = self.context.get("month_spend")  # precomputed for lists
         if by_scope is not None:
             return round(by_scope.get(obj.workflow_id, 0.0), 4)
@@ -102,6 +133,7 @@ class BudgetLimitSerializer(serializers.ModelSerializer):
 
 class BudgetLimitViewSet(viewsets.ModelViewSet):
     serializer_class = BudgetLimitSerializer
+    queryset = BudgetLimit.objects.none()  # model hint for the API schema; see get_queryset
 
     def get_queryset(self):
         return BudgetLimit.objects.filter(user=self.request.user).select_related("workflow")

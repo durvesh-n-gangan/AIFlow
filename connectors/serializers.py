@@ -21,10 +21,10 @@ class CredentialSerializer(serializers.ModelSerializer):
                   "config", "capabilities", "created_at", "updated_at"]
         read_only_fields = ["hint", "created_at", "updated_at"]
 
-    def get_secret_set(self, obj):
+    def get_secret_set(self, obj) -> bool:
         return bool(obj.secret)
 
-    def get_capabilities(self, obj):
+    def get_capabilities(self, obj) -> list[str]:
         provider = PROVIDERS.get(obj.provider)
         return sorted(provider.capabilities) if provider else []
 

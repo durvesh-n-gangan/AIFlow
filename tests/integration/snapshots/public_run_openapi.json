@@ -1,0 +1,307 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RAG Q&A",
+    "version": "0"
+  },
+  "servers": [
+    {
+      "url": "https://aiflow.example.test"
+    }
+  ],
+  "paths": {
+    "/api/run/11111111-2222-3333-4444-555555555555/": {
+      "post": {
+        "operationId": "run_pipeline",
+        "summary": "Run the pipeline",
+        "description": "Starts a run with the JSON body as inputs. Without `sync` the reply comes back as soon as the run is queued.",
+        "security": [
+          {
+            "PipelineApiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sync",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true",
+                "yes"
+              ]
+            },
+            "description": "Wait for the run to finish and return its outputs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Inputs"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "sync: the run succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Run accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunAccepted"
+                }
+              }
+            }
+          },
+          "207": {
+            "description": "sync: the run failed, was cancelled, is waiting for an approval, or is still going after the server's time limit. Check `status`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a JSON object, or the pipeline has errors.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing X-API-Key header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is not valid for this pipeline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown pipeline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "PipelineApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "Per-pipeline key, created in the editor under Deploy → API."
+      }
+    },
+    "schemas": {
+      "Inputs": {
+        "type": "object",
+        "description": "Extra keys are accepted and reach the blocks as {{trigger.<key>}}.",
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question",
+            "minLength": 1
+          },
+          "tone": {
+            "type": "string",
+            "title": "Tone",
+            "minLength": 1,
+            "default": "formal"
+          },
+          "limit": {
+            "type": "number",
+            "title": "Limit",
+            "default": 5
+          },
+          "strict": {
+            "type": "boolean",
+            "title": "Strict",
+            "default": false
+          },
+          "tags": {
+            "type": "array",
+            "items": {},
+            "title": "Tags"
+          },
+          "extra": {
+            "title": "Extra"
+          },
+          "doc": {
+            "type": "object",
+            "description": "The object returned by POST /api/runs/upload/, which needs a signed-in session.",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "title": "Document"
+          }
+        },
+        "additionalProperties": true,
+        "required": [
+          "question"
+        ]
+      },
+      "Outputs": {
+        "type": "object",
+        "description": "A key is missing when its branch did not run.",
+        "properties": {
+          "answer": {},
+          "sources": {}
+        }
+      },
+      "RunAccepted": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "waiting",
+              "succeeded",
+              "failed",
+              "cancel_requested",
+              "cancelled"
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "uuid",
+          "status"
+        ]
+      },
+      "RunResult": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "integer"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "waiting",
+              "succeeded",
+              "failed",
+              "cancel_requested",
+              "cancelled"
+            ]
+          },
+          "outputs": {
+            "$ref": "#/components/schemas/Outputs"
+          },
+          "error": {
+            "type": "string",
+            "description": "Empty unless the run failed."
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "prompt_tokens": {
+                "type": "integer"
+              },
+              "completion_tokens": {
+                "type": "integer"
+              },
+              "cost": {
+                "type": "number",
+                "description": "Estimated USD."
+              }
+            },
+            "required": [
+              "prompt_tokens",
+              "completion_tokens",
+              "cost"
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "uuid",
+          "status",
+          "outputs",
+          "error",
+          "usage"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "validation": {
+            "type": "object",
+            "description": "Pipeline problems, per block."
+          }
+        },
+        "required": [
+          "detail"
+        ]
+      }
+    }
+  }
+}

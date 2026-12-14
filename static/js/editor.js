@@ -764,6 +764,8 @@
       pane.appendChild(codebox(
         "# discover the input schema\n" +
         "curl -H 'X-API-Key: pk_…' " + base + "\n\n" +
+        "# OpenAPI document for client generators\n" +
+        "curl -H 'X-API-Key: pk_…' " + base + "openapi.json\n\n" +
         "# run and wait for the result\n" +
         "curl -X POST '" + base + "?sync=1' \\\n" +
         "  -H 'X-API-Key: pk_…' -H 'Content-Type: application/json' \\\n" +

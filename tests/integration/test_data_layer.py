@@ -201,4 +201,4 @@ def test_run_list_is_constant_query(api_client, user, django_assert_max_num_quer
     for _ in range(6):
         Run.objects.create(user=user, workflow=wf, workflow_name="w", graph={}, status="succeeded")
     with django_assert_max_num_queries(4):
-        assert len(api_client.get("/api/runs/").json()) == 6
+        assert len(api_client.get("/api/runs/").json()["results"]) == 6

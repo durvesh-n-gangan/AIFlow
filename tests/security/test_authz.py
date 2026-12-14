@@ -60,7 +60,8 @@ def test_other_user_gets_404_everywhere(alice_objects, other_client):
 def test_lists_only_show_own_objects(alice_objects, other_client):
     for url in ("/api/workflows/", "/api/runs/", "/api/credentials/", "/api/kb/", "/api/budgets/",
                 "/api/variables/"):
-        assert other_client.get(url).json() == [], url
+        data = other_client.get(url).json()
+        assert (data["results"] if url == "/api/runs/" else data) == [], url  # runs are paginated
     names = {t["name"] for t in other_client.get("/api/templates/").json()}
     assert "mine" not in names
 

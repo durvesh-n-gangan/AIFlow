@@ -11,28 +11,58 @@ from django.core.files.storage import default_storage
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_http_methods
-from rest_framework import mixins, viewsets
-from rest_framework.decorators import action, api_view
+from django.views.decorators.http import require_GET, require_http_methods
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view, inline_serializer
+from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action, api_view, parser_classes
+from rest_framework.pagination import CursorPagination
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
+from config.api import ErrorSerializer, int_query_param
+
 from .models import Run
+from .openapi import input_contract, pipeline_openapi
 from .serializers import RunDetailSerializer, RunListSerializer
 from .services import cancel_run, enqueue_run, resolve_waiting_step, start_run
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
 
+class RunCursorPagination(CursorPagination):
+    """Newest first. Ordered by id, not created_at: the cursor needs a unique
+    position, or tied rows make it fall back to an offset that new runs shift."""
+
+    ordering = "-id"
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 200
+
+    def get_paginated_response_schema(self, schema):
+        link = {"type": ["string", "null"], "format": "uri"}  # DRF's version uses 3.0-only "nullable"
+        return {"type": "object", "required": ["next", "previous", "results"],
+                "properties": {"next": link, "previous": link, "results": schema}}
+
+
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter("workflow", int, description="Only runs of this pipeline (id)."),
+    OpenApiParameter("status", str, enum=[value for value, _ in Run.STATUS]),
+]))
 class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
                  viewsets.GenericViewSet):
     """Read + control runs. Creation happens via workflow ``run`` action,
     schedules, webhooks or the public API — never directly here."""
 
+    queryset = Run.objects.none()  # model hint for the API schema; see get_queryset
+    pagination_class = RunCursorPagination
+
     def get_queryset(self):
-        qs = Run.objects.filter(user=self.request.user).order_by("-created_at")
-        wf = self.request.query_params.get("workflow")
+        qs = Run.objects.filter(user=self.request.user)
+        if self.action != "list":
+            return qs
+        wf = int_query_param(self.request, "workflow")
         status_f = self.request.query_params.get("status")
-        if wf:
+        if wf is not None:
             qs = qs.filter(workflow_id=wf)
         if status_f:
             qs = qs.filter(status=status_f)
@@ -41,12 +71,15 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
     def get_serializer_class(self):
         return RunListSerializer if self.action == "list" else RunDetailSerializer
 
-    def list(self, request, *args, **kwargs):
-        qs = self.get_queryset()[:200]
-        return Response(self.get_serializer(qs, many=True).data)
-
     # ---- controls -----------------------------------------------------------
 
+    @extend_schema(
+        request=inline_serializer("ApprovalDecision", {
+            "decision": serializers.ChoiceField(["approve", "reject"]),
+            "step_id": serializers.IntegerField(required=False, help_text="Defaults to the waiting step."),
+            "value": serializers.JSONField(required=False, help_text="Edited value for a human approval."),
+        }),
+        responses={200: RunDetailSerializer, 400: ErrorSerializer})
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         """Resolve a waiting step (human approval or budget gate), then requeue.
@@ -63,6 +96,7 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
         run.refresh_from_db()
         return Response(RunDetailSerializer(run).data)
 
+    @extend_schema(request=None, responses={200: RunDetailSerializer, 400: ErrorSerializer})
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         run = self.get_object()
@@ -72,6 +106,7 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
         run.refresh_from_db()
         return Response(RunDetailSerializer(run).data)
 
+    @extend_schema(request=None, responses={201: RunDetailSerializer})
     @action(detail=True, methods=["post"])
     def rerun(self, request, pk=None):
         """Re-execute against the original snapshot — works even if the
@@ -94,7 +129,14 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
 
 # ---- file upload for run forms ----------------------------------------------
 
+@extend_schema(
+    request=inline_serializer("RunFileUpload", {"file": serializers.FileField()}),
+    responses={201: inline_serializer("RunFile", {
+        "path": serializers.CharField(), "name": serializers.CharField(),
+        "mime": serializers.CharField(), "url": serializers.CharField(),
+    }), 400: ErrorSerializer})
 @api_view(["POST"])
+@parser_classes([MultiPartParser])
 def upload_run_file(request):
     """Accept one multipart file; store under MEDIA_ROOT/run_uploads/.
     Returns the {path, name, mime, url} dict that ``file``-type ports expect."""
@@ -114,9 +156,9 @@ def upload_run_file(request):
 
 # ---- public endpoints (token-authenticated, csrf-exempt) ---------------------
 
-def _authed_workflow(request, workflow_uuid):
-    """Resolve workflow + validate X-API-Key. Returns (workflow, key) or
-    (None, JsonResponse error)."""
+def _authed_workflow(request, workflow_uuid, allow_query_key=True):
+    """Resolve workflow + validate X-API-Key. Returns ((workflow, key), None)
+    or (None, JsonResponse error)."""
     from pipelines.models import PipelineApiKey, Workflow
 
     workflow = Workflow.objects.filter(uuid=workflow_uuid).first()
@@ -124,7 +166,7 @@ def _authed_workflow(request, workflow_uuid):
         return None, JsonResponse({"detail": "Unknown pipeline."}, status=404)
     raw = request.headers.get("X-API-Key") or ""
     via_query = False
-    if not raw and request.GET.get("api_key"):
+    if not raw and allow_query_key and request.GET.get("api_key"):
         # Deprecated: query strings end up in proxy access logs and referrers.
         raw, via_query = request.GET["api_key"], True
     if not raw:
@@ -136,19 +178,6 @@ def _authed_workflow(request, workflow_uuid):
     key.last_used = timezone.now()
     key.save(update_fields=["last_used"])
     return (workflow, key), None
-
-
-def _input_schema(graph):
-    """Describe the pipeline contract from its Input/Output blocks."""
-    from blocks.builtin.io import InputBlock, OutputBlock
-
-    fields, outputs = [], []
-    for node in graph.get("nodes", []):
-        if node.get("type") == "input":
-            fields.extend(InputBlock.runtime_fields(node.get("config") or {}))
-        elif node.get("type") == "output":
-            outputs.append(OutputBlock.output_key(node))
-    return {"inputs": fields, "outputs": outputs}
 
 
 @csrf_exempt
@@ -171,6 +200,15 @@ def public_run(request, workflow_uuid):
     return response
 
 
+@require_GET
+def public_run_openapi(request, workflow_uuid):
+    """OpenAPI 3.1 document for one pipeline — feed it to a client generator."""
+    resolved, err = _authed_workflow(request, workflow_uuid, allow_query_key=False)
+    if err:
+        return err
+    return JsonResponse(pipeline_openapi(resolved[0], request.build_absolute_uri("/").rstrip("/")))
+
+
 def _validation_error(workflow):
     from pipelines.validation import validate_workflow
 
@@ -185,7 +223,7 @@ def _public_run(request, workflow, key):
         return JsonResponse({
             "pipeline": workflow.name,
             "uuid": str(workflow.uuid),
-            **_input_schema(workflow.graph()),
+            **input_contract(workflow.graph()),
         })
 
     try:

@@ -51,8 +51,9 @@ class Run(models.Model):
     class Meta:
         ordering = ["-created_at"]
         indexes = [
-            models.Index(fields=["user", "-created_at"], name="run_user_created_idx"),  # runs list
-            models.Index(fields=["workflow", "-created_at"], name="run_wf_created_idx"),  # ?workflow=
+            models.Index(fields=["user", "-id"], name="run_user_id_idx"),  # runs list (cursor order)
+            models.Index(fields=["workflow", "-id"], name="run_wf_id_idx"),  # ?workflow=
+            models.Index(fields=["user", "-created_at"], name="run_user_created_idx"),  # usage summary
             models.Index(fields=["status", "started_at"], name="run_status_started_idx"),  # reaper
         ]
 

@@ -63,6 +63,15 @@ def stub_provider(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_hostname_lookup(monkeypatch):
+    """Django resolves the machine's FQDN for Message-IDs; slow or hanging DNS
+    must not slow the suite down."""
+    from django.core.mail.utils import DNS_NAME
+
+    monkeypatch.setattr(DNS_NAME, "_fqdn", "testhost", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_vector_cache():
     from knowledge_base import vector_store
 

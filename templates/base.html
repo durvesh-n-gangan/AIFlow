@@ -25,6 +25,7 @@
     <div class="nav-label">Configure</div>
     <a class="nav-link {% if request.resolver_match.url_name == 'credentials' %}active{% endif %}" href="{% url 'credentials' %}"><span class="ic">⚿</span> Credentials</a>
     <a class="nav-link {% if request.resolver_match.url_name == 'settings' %}active{% endif %}" href="{% url 'settings' %}"><span class="ic">⚙</span> Settings</a>
+    <a class="nav-link" href="{% url 'api-docs' %}" target="_blank" rel="noopener"><span class="ic">{ }</span> API docs</a>
 
     <div class="spacer"></div>
     <div class="userbox">
