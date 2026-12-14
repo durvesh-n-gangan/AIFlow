@@ -36,8 +36,6 @@ because recent writes may still be in the `-wal` file next to the database.
 
 ## 4. Publish
 
-- [ ] Decide what happens to `plans/`: it describes the vulnerabilities 1.0 fixes in
-      detail. Don't publish it while installs without the fixes are still running.
 - [ ] `VERSION` in `SPECTACULAR_SETTINGS` (`config/settings.py`) matches the tag.
 - [ ] Merge to `main`, tag `vX.Y.Z`, push both.
 

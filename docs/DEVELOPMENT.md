@@ -1,7 +1,6 @@
 # Development guide
 
-Conventions every change should follow. The hardening roadmap lives in
-[`plans/aiflow-architecture-blueprint.md`](../plans/aiflow-architecture-blueprint.md).
+Conventions every change should follow.
 
 ## Setup
 
