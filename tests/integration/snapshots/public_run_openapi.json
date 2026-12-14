@@ -167,7 +167,7 @@
             "type": "object",
             "description": "The object returned by POST /api/runs/upload/, which needs a signed-in session.",
             "properties": {
-              "path": {
+              "id": {
                 "type": "string"
               },
               "name": {
@@ -181,7 +181,7 @@
               }
             },
             "required": [
-              "path"
+              "id"
             ],
             "title": "Document"
           }

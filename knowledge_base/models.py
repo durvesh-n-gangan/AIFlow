@@ -2,6 +2,9 @@
 numpy cosine over an in-memory matrix. Plenty for the tens-of-thousands of
 chunks a personal instance sees — swap in pgvector/FAISS if you outgrow it.
 """
+import uuid
+from pathlib import Path
+
 from django.conf import settings
 from django.db import models
 
@@ -33,6 +36,11 @@ class KnowledgeBase(models.Model):
         return self.name
 
 
+def kb_upload_path(document, filename):
+    """Random name: the original one (kept as the title) can be guessed."""
+    return f"kb_docs/{uuid.uuid4().hex}{Path(filename).suffix[:10]}"
+
+
 class Document(models.Model):
     SOURCES = [("upload", "Upload"), ("url", "URL"), ("text", "Pasted text")]
     STATUSES = [("pending", "Pending"), ("processing", "Processing"),
@@ -41,7 +49,7 @@ class Document(models.Model):
     kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="documents")
     title = models.CharField(max_length=255, blank=True, default="")
     source_type = models.CharField(max_length=10, choices=SOURCES, default="upload")
-    file = models.FileField(upload_to="kb_docs/", blank=True, null=True)
+    file = models.FileField(upload_to=kb_upload_path, blank=True, null=True)
     url = models.URLField(blank=True, default="")
     text = models.TextField(blank=True, default="")  # for source_type="text"
     status = models.CharField(max_length=12, choices=STATUSES, default="pending")

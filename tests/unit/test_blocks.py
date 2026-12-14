@@ -15,12 +15,13 @@ load_builtin()
 class Fake:
     """Recording stand-in for the engine-injected Services."""
 
-    def __init__(self, replies=None, hits=None, sub=None, budget_pause=False, user_settings=None):
+    def __init__(self, replies=None, hits=None, sub=None, budget_pause=False, user_settings=None, files=None):
         self.calls = []
         self.replies = list(replies or [])
         self.hits = hits or []
         self.sub = sub
         self.budget_pause = budget_pause
+        self.files = files or {}
         self.memory_items = []
         self.mails = []
         self.user_settings = user_settings or {}
@@ -70,7 +71,10 @@ class Fake:
                         kb_search=self.kb_search, get_credential=self.get_credential,
                         record_usage=lambda **kw: 0.001, check_budget=self.check_budget,
                         run_subworkflow=self.run_subworkflow, send_email=self.send_email,
-                        memory=self.memory, user_settings=self.user_settings)
+                        memory=self.memory, user_settings=self.user_settings,
+                        open_file=lambda file_id: self.files[file_id],
+                        save_file=lambda name, mime, data: {"id": "new", "name": name, "mime": mime, "data": data,
+                                                            "url": "/api/files/new/"})
 
     def llm_count(self):
         return sum(1 for c in self.calls if c[0] == "llm")
@@ -212,11 +216,10 @@ def test_model_compare_propagates_budget_pause():
         run_block("model_compare", {"prompt": "p", "models": [{"credential": 1, "model": "a"}]}, fake=fake)
 
 
-def test_image_generate_writes_file(settings, tmp_path):
-    settings.MEDIA_ROOT = tmp_path
+def test_image_generate_stores_a_file():
     out, _, _ = run_block("image_generate", {"credential": 1, "prompt": "cat"})
     assert out["image"]["mime"] == "image/png"
-    assert (tmp_path / out["image"]["path"]).read_bytes() == b"hello"
+    assert out["image"]["data"] == b"hello" and out["url"] == out["image"]["url"]
     fake = Fake(replies=[{"url": "https://img.example/x.png"}])
     out, _, _ = run_block("image_generate", {"credential": 1}, {"prompt": "cat"}, fake=fake)
     assert out == {"image": None, "url": "https://img.example/x.png"}
@@ -429,15 +432,16 @@ def test_code_block_stdout_and_errors():
         run_block("code", {"code": "def ("})
 
 
-def test_file_text_reads_uploaded_file(settings, tmp_path):
-    settings.MEDIA_ROOT = tmp_path
-    (tmp_path / "run_uploads").mkdir()
-    (tmp_path / "run_uploads" / "a.txt").write_text("hello file")
-    out, _, _ = run_block("file_text", {"max_chars": 5},
-                          {"file": {"path": "run_uploads/a.txt", "name": "a.txt"}})
+def test_file_text_reads_uploaded_file(tmp_path):
+    (tmp_path / "a.txt").write_text("hello file")
+    fake = Fake(files={"f1": (str(tmp_path / "a.txt"), "a.txt", "text/plain"),
+                       "gone": (str(tmp_path / "missing.txt"), "missing.txt", "text/plain")})
+    out, _, _ = run_block("file_text", {"max_chars": 5}, {"file": {"id": "f1", "name": "evil.pdf"}}, fake=fake)
     assert out == {"text": "hello", "meta": {"name": "a.txt", "chars": 10, "truncated": True}}
     with pytest.raises(BlockError, match="Could not read"):
-        run_block("file_text", {}, {"file": {"path": "run_uploads/missing.txt"}})
+        run_block("file_text", {}, {"file": {"id": "gone"}}, fake=fake)
+    with pytest.raises(BlockError, match="Could not read"):
+        run_block("llm", {"credential": 1, "model": "m", "prompt": "p"}, {"image": {"id": "gone"}}, fake=fake)
 
 
 # ---- agent tools ------------------------------------------------------------------------------

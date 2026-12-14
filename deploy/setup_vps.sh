@@ -58,6 +58,7 @@ DEBUG=false
 ALLOWED_HOSTS=$DOMAIN
 CSRF_TRUSTED_ORIGINS=https://$DOMAIN
 BEHIND_PROXY=true
+X_ACCEL_PREFIX=/protected-media/
 
 # public site: no self-serve signups; add users via /admin or createsuperuser
 ALLOW_SIGNUP=false

@@ -43,6 +43,8 @@ class Services:
     run_subworkflow: Callable   # (workflow_id, inputs, depth) -> {outputs}
     send_email: Callable        # (to, subject, body) -> None
     memory: Callable = None     # (action, key, value, max_items) -> list
+    open_file: Callable = None  # (file_id) -> (path, name, mime); only files of the run's user
+    save_file: Callable = None  # (name, mime, bytes) -> file value
     user_settings: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -150,6 +152,15 @@ class Ctx:
                                     timeout=django_settings.AIFLOW["HTTP_BLOCK_TIMEOUT"], **kwargs)
         except outbound.RequestException as exc:  # its text can hold the full URL, query secret included
             raise BlockError(redact(f"{label} failed: {exc}", [secret]))
+
+    # ---- files ----------------------------------------------------------------
+    def open_file(self, value):
+        """Resolve a file value to ``(path, name, mime)``. Only its id counts: the
+        rest of the dict may come from a webhook caller."""
+        file_id = value.get("id") if isinstance(value, dict) else None
+        if not file_id:
+            raise BlockError(f"“{self.node_name}” needs an uploaded file (the object the upload returns).")
+        return self.services.open_file(file_id)
 
     # ---- misc -----------------------------------------------------------------
     def log(self, message):

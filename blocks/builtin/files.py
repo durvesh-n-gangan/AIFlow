@@ -17,17 +17,13 @@ class FileTextBlock(Block):
 
     def run(self, ctx):
         file_value = ctx.inputs.get("file")
-        if not isinstance(file_value, dict) or not file_value.get("path"):
+        if not file_value:
             raise BlockError("Wire a file input (from an Input block file field) into this block.")
-        from django.conf import settings
-
         from knowledge_base.extractors import extract_text
 
-        path = file_value["path"]
-        full = path if str(path).startswith("/") else str(settings.MEDIA_ROOT / path)
-        name = file_value.get("name") or str(path).rsplit("/", 1)[-1]
+        path, name, _ = ctx.open_file(file_value)
         try:
-            text = extract_text(full, filename=name)
+            text = extract_text(path, filename=name)
         except Exception as exc:
             raise BlockError(f"Could not read “{name}”: {exc}")
         limit = int(ctx.config.get("max_chars") or 200000)

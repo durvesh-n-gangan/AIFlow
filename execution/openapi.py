@@ -25,8 +25,8 @@ FIELD_SCHEMAS = {
     "file": {
         "type": "object",
         "description": "The object returned by POST /api/runs/upload/, which needs a signed-in session.",
-        "properties": {k: {"type": "string"} for k in ("path", "name", "mime", "url")},
-        "required": ["path"],
+        "properties": {k: {"type": "string"} for k in ("id", "name", "mime", "url")},
+        "required": ["id"],
     },
 }
 _PYTHON_TYPES = {"text": str, "number": (int, float), "boolean": bool, "list": list}
@@ -214,6 +214,16 @@ def add_public_endpoints(result, generator, request, public):
             "get": {"operationId": "pipeline_openapi", "summary": "OpenAPI document for this one pipeline",
                     "tags": tags, "security": key_auth, "parameters": [uuid_param],
                     "responses": {"200": _json(any_object, "An OpenAPI 3.1 document."), **_AUTH_ERRORS}},
+        },
+        "/api/files/{file_id}/": {
+            "get": {"operationId": "download_file", "summary": "Download a file a run used or produced",
+                    "description": "Needs the owner's session, or the API key of the pipeline that produced it.",
+                    "tags": ["runs"], "security": [{"cookieAuth": []}, {"PipelineApiKey": []}],
+                    "parameters": [{"name": "file_id", "in": "path", "required": True,
+                                    "schema": {"type": "string", "format": "uuid"}}],
+                    "responses": {"200": {"description": "The file.", "content": {"*/*": {"schema": {}}}},
+                                  "403": _json(_ref("Error"), "No session and no API key."),
+                                  "404": _json(_ref("Error"), "No such file for this caller.")}},
         },
         "/hooks/{token}/": {
             "post": {

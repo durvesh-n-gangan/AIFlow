@@ -4,14 +4,14 @@ from __future__ import annotations
 import hmac
 import json
 import time
-import uuid as uuid_mod
+from urllib.parse import quote
 
 from django.conf import settings
-from django.core.files.storage import default_storage
-from django.http import JsonResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods, require_safe
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view, inline_serializer
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action, api_view, parser_classes
@@ -21,7 +21,8 @@ from rest_framework.response import Response
 
 from config.api import ErrorSerializer, int_query_param
 
-from .models import Run
+from .files import confined, save_run_file
+from .models import Run, RunFile
 from .openapi import input_contract, pipeline_openapi
 from .serializers import RunDetailSerializer, RunListSerializer
 from .services import cancel_run, enqueue_run, resolve_waiting_step, start_run
@@ -132,34 +133,67 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
 @extend_schema(
     request=inline_serializer("RunFileUpload", {"file": serializers.FileField()}),
     responses={201: inline_serializer("RunFile", {
-        "path": serializers.CharField(), "name": serializers.CharField(),
+        "id": serializers.UUIDField(), "name": serializers.CharField(),
         "mime": serializers.CharField(), "url": serializers.CharField(),
     }), 400: ErrorSerializer})
 @api_view(["POST"])
 @parser_classes([MultiPartParser])
 def upload_run_file(request):
-    """Accept one multipart file; store under MEDIA_ROOT/run_uploads/.
-    Returns the {path, name, mime, url} dict that ``file``-type ports expect."""
+    """Store one multipart file and return the {id, name, mime, url} value that
+    ``file``-type inputs expect."""
     f = request.FILES.get("file")
     if not f:
         return Response({"detail": "No file provided."}, status=400)
-    safe_name = f.name.replace("/", "_").replace("\\", "_")[-100:]
-    rel = f"run_uploads/{uuid_mod.uuid4().hex[:10]}_{safe_name}"
-    saved = default_storage.save(rel, f)
-    return Response({
-        "path": saved,
-        "name": safe_name,
-        "mime": f.content_type or "application/octet-stream",
-        "url": settings.MEDIA_URL + saved,
-    }, status=201)
+    return Response(save_run_file(request.user, f.name, f.content_type, f), status=201)
+
+
+INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}  # not SVG: it can carry scripts
+
+
+@require_safe
+def serve_file(request, file_id):
+    """Download a run file: for its owner's session, or for the API key of the
+    pipeline whose run produced it."""
+    record = RunFile.objects.filter(id=file_id).select_related("run").first()
+    raw_key = request.headers.get("X-API-Key")
+    if request.user.is_authenticated:
+        allowed = record is not None and record.user_id == request.user.id
+    elif raw_key:
+        allowed = (record is not None and record.run is not None
+                   and _find_key(record.run.workflow_id, raw_key) is not None)
+    else:
+        return JsonResponse({"detail": "Sign in, or send the X-API-Key of the pipeline that made this file."},
+                            status=403)
+    if not allowed or not confined(record) or not record.file.storage.exists(record.file.name):
+        return JsonResponse({"detail": "Not found."}, status=404)
+
+    inline = record.mime in INLINE_TYPES
+    accel = settings.AIFLOW.get("X_ACCEL_PREFIX")
+    if accel:  # nginx sends the bytes (see deploy/nginx.conf)
+        response = HttpResponse(content_type=record.mime)
+        response["X-Accel-Redirect"] = accel + quote(record.file.name)
+        response["Content-Disposition"] = content_disposition_header(not inline, record.name)
+    else:
+        response = FileResponse(record.file.open(), content_type=record.mime, as_attachment=not inline,
+                                filename=record.name)
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response["Cache-Control"] = "private"
+    return response
 
 
 # ---- public endpoints (token-authenticated, csrf-exempt) ---------------------
 
+def _find_key(workflow_id, raw):
+    from pipelines.models import PipelineApiKey
+
+    key = PipelineApiKey.objects.filter(workflow_id=workflow_id, prefix=raw[:12]).first()
+    return key if key and hmac.compare_digest(key.key_hash, PipelineApiKey.hash_key(raw)) else None
+
+
 def _authed_workflow(request, workflow_uuid, allow_query_key=True):
     """Resolve workflow + validate X-API-Key. Returns ((workflow, key), None)
     or (None, JsonResponse error)."""
-    from pipelines.models import PipelineApiKey, Workflow
+    from pipelines.models import Workflow
 
     workflow = Workflow.objects.filter(uuid=workflow_uuid).first()
     if workflow is None:
@@ -171,8 +205,8 @@ def _authed_workflow(request, workflow_uuid, allow_query_key=True):
         raw, via_query = request.GET["api_key"], True
     if not raw:
         return None, JsonResponse({"detail": "Missing X-API-Key header."}, status=401)
-    key = PipelineApiKey.objects.filter(workflow=workflow, prefix=raw[:12]).first()
-    if key is None or not hmac.compare_digest(key.key_hash, PipelineApiKey.hash_key(raw)):
+    key = _find_key(workflow.id, raw)
+    if key is None:
         return None, JsonResponse({"detail": "Invalid API key."}, status=403)
     key.via_query = via_query
     key.last_used = timezone.now()

@@ -244,6 +244,9 @@ AIFLOW = {
     "MAX_AGENT_ITERATIONS": int(env("MAX_AGENT_ITERATIONS", "12")),
     "SYNC_RUN_TIMEOUT": int(env("SYNC_RUN_TIMEOUT", "120")),  # seconds, API mode ?sync=1
     "HTTP_BLOCK_TIMEOUT": int(env("HTTP_BLOCK_TIMEOUT", "60")),
+    # Behind nginx: the internal location that maps to MEDIA_ROOT, so nginx sends
+    # files after the app has checked access. Empty = the app streams them.
+    "X_ACCEL_PREFIX": env("X_ACCEL_PREFIX", ""),
     "STEP_IO_TRUNCATE": int(env("STEP_IO_TRUNCATE", "20000")),  # chars stored per value
     # A running run with no step progress for this long is marked failed by
     # the worker's reaper (crashed/killed worker, gunicorn timeout in eager mode).

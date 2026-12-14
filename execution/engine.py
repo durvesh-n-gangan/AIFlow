@@ -64,6 +64,7 @@ def build_services(run, user, depth=0):
     from usage.services import BudgetGate
     from usage.services import record_usage as usage_record
 
+    from .files import open_run_file, save_run_file
     from .models import MemoryStore
 
     def _credential(credential_id):
@@ -222,6 +223,8 @@ def build_services(run, user, depth=0):
         record_usage=record_usage, check_budget=check_budget,
         run_subworkflow=run_subworkflow, send_email=send_email,
         memory=memory, user_settings=user_settings,
+        open_file=lambda file_id: open_run_file(user, file_id),
+        save_file=lambda name, mime, data: save_run_file(user, name, mime, data, run=run),
     )
 
 

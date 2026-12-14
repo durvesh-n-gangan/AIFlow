@@ -112,6 +112,22 @@ class RunStep(models.Model):
         return None
 
 
+class RunFile(models.Model):
+    """A file uploaded for a run, or produced by one. Reached by id, never by path."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="run_files")
+    run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True,
+                            related_name="files")  # set on files a run produced
+    file = models.FileField(upload_to="run_uploads/")
+    name = models.CharField(max_length=100)
+    mime = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+
 class MemoryStore(models.Model):
     """Backing store for the Memory block (per user, per key)."""
 
