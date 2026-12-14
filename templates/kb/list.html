@@ -8,13 +8,13 @@
       <h1 class="title">Knowledge bases</h1>
       <p class="subtitle">Upload documents, embed them, and search from any pipeline via the RAG Search block.</p>
     </div>
-    <div class="actions"><button class="btn primary" id="btn-add">+ New knowledge base</button></div>
+    <div class="actions"><button class="btn primary" id="btn-add" disabled>+ New knowledge base</button></div>
   </div>
   <div id="list" class="cardgrid"></div>
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (function () {
   const AF = window.AF, el = AF.el;
   let creds = [];
@@ -24,6 +24,7 @@
     try {
       const res = await Promise.all([AF.api("/api/kb/"), AF.api("/api/credentials/")]);
       kbs = res[0]; creds = res[1];
+      document.getElementById("btn-add").disabled = false;  // the form lists the credentials
     } catch (e) { AF.toast(e.message, true); return; }
     const list = document.getElementById("list");
     list.innerHTML = "";

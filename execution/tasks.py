@@ -28,30 +28,15 @@ def ingest_document_task(doc_id: int):
 
 @db_periodic_task(crontab(minute="*"))
 def schedules_tick():
-    """Once a minute (worker mode only): fire any enabled Schedule whose cron
-    matches the current UTC minute. ``last_fired`` stores the minute-stamp so
-    a restarted/overlapping worker never double-fires the same minute."""
-    from django.utils import timezone
+    """Once a minute (worker mode only): fire due schedules."""
+    from .services import fire_due_schedules
 
-    from core import cronlite
-    from pipelines.models import Schedule
+    fire_due_schedules()
 
-    from .services import start_run
 
-    now = timezone.now()
-    stamp = now.strftime("%Y-%m-%dT%H:%M")
-    for sched in Schedule.objects.filter(enabled=True).select_related("workflow", "workflow__user"):
-        try:
-            if sched.last_fired == stamp or not cronlite.matches(sched.cron, now):
-                continue
-            sched.last_fired = stamp
-            sched.save(update_fields=["last_fired"])
-            start_run(
-                sched.workflow.user,
-                sched.workflow,
-                mode="schedule",
-                inputs=sched.inputs or {},
-                triggered_by=f"schedule:{sched.name}",
-            )
-        except Exception:  # noqa: BLE001 — one bad schedule must not kill the tick
-            continue
+@db_periodic_task(crontab(minute="*/5"))
+def reap_stale_runs_tick():
+    """Every 5 minutes (worker mode only): fail runs whose worker died."""
+    from .services import reap_stale_runs
+
+    reap_stale_runs()

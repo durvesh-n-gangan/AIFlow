@@ -1,7 +1,10 @@
 from django.db.models import Q
+from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+
+from config.api import ErrorSerializer
 
 from .models import Template
 
@@ -13,19 +16,29 @@ class TemplateSerializer(serializers.ModelSerializer):
         model = Template
         fields = ["id", "name", "description", "category", "required_providers",
                   "is_builtin", "mine", "created_at"]
+        read_only_fields = ["required_providers", "is_builtin", "created_at"]
 
-    def get_mine(self, obj):
+    def get_mine(self, obj) -> bool:
         request = self.context.get("request")
         return bool(request and obj.user_id == request.user.id)
 
 
 class TemplateViewSet(viewsets.ModelViewSet):
     serializer_class = TemplateSerializer
+    queryset = Template.objects.none()  # model hint for the API schema; see get_queryset
 
     def get_queryset(self):
         return Template.objects.filter(
             Q(is_builtin=True) | Q(user=self.request.user))
 
+    @extend_schema(
+        request=inline_serializer("TemplatePublish", {
+            "workflow_id": serializers.IntegerField(required=False),
+            "snapshot": serializers.DictField(required=False, help_text="A pipeline export."),
+            "name": serializers.CharField(required=False), "description": serializers.CharField(required=False),
+            "category": serializers.CharField(required=False),
+        }),
+        responses={201: TemplateSerializer, 400: ErrorSerializer, 404: ErrorSerializer})
     def create(self, request, *args, **kwargs):
         """Publish a template — either from an existing workflow
         ({"workflow_id": …}) or from a raw export payload ({"snapshot": …})."""
@@ -56,12 +69,22 @@ class TemplateViewSet(viewsets.ModelViewSet):
         return Response(TemplateSerializer(template, context={"request": request}).data,
                         status=201)
 
+    def update(self, request, *args, **kwargs):
+        template = self.get_object()
+        if template.is_builtin or template.user_id != request.user.id:
+            return Response({"detail": "Built-in templates can't be changed."}, status=403)
+        return super().update(request, *args, **kwargs)
+
     def destroy(self, request, *args, **kwargs):
         template = self.get_object()
         if template.is_builtin or template.user_id != request.user.id:
             return Response({"detail": "Built-ins can't be deleted."}, status=403)
         return super().destroy(request, *args, **kwargs)
 
+    @extend_schema(
+        request=inline_serializer("TemplateInstantiate", {"name": serializers.CharField(required=False)}),
+        responses={201: inline_serializer("WorkflowRef", {
+            "id": serializers.IntegerField(), "uuid": serializers.UUIDField(), "name": serializers.CharField()})})
     @action(detail=True, methods=["post"])
     def instantiate(self, request, pk=None):
         """Copy this template into the user's workspace as a new workflow."""

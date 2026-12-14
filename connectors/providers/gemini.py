@@ -13,6 +13,9 @@ class GeminiProvider(Provider):
     chat_models = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
     embed_models = ["text-embedding-004", "gemini-embedding-001"]
 
+    def api_base(self, config):
+        return BASE
+
     @staticmethod
     def _parts(content):
         if isinstance(content, str):
@@ -97,6 +100,8 @@ class CustomAPIProvider(Provider):
         {"key": "header_name", "label": "Header / query-param name (for header/query types)",
          "secret": False},
         {"key": "basic_user", "label": "Username (for basic auth)", "secret": False},
+        {"key": "allowed_hosts", "label": "Allowed hosts, comma-separated (api.example.com, *.example.com)",
+         "secret": False, "list": True},
     ]
 
     def apply_auth(self, secret, config, headers, params):

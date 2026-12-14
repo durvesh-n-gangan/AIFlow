@@ -1,7 +1,9 @@
 """AIFlow settings — single-user/small-scale defaults, Postgres-ready."""
 import os
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
+
+from .api_description import API_DESCRIPTION
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -21,7 +23,9 @@ def _load_dotenv(path):
         pass
 
 
-_load_dotenv(BASE_DIR / ".env")
+# AIFLOW_SKIP_DOTENV=1 lets tests and tooling ignore a developer's local .env.
+if os.environ.get("AIFLOW_SKIP_DOTENV") != "1":
+    _load_dotenv(BASE_DIR / ".env")
 
 
 def env(key, default=None):
@@ -47,6 +51,12 @@ if env_bool("BEHIND_PROXY", False):
 SESSION_COOKIE_SECURE = env_bool("COOKIES_SECURE", not env_bool("DEBUG", True))
 CSRF_COOKIE_SECURE = env_bool("COOKIES_SECURE", not env_bool("DEBUG", True))
 SECURE_SSL_REDIRECT = env_bool("SSL_REDIRECT", False)  # nginx/certbot does this
+# Browsers that saw the site over HTTPS refuse plain HTTP for this long (30 days).
+SECURE_HSTS_SECONDS = int(env("HSTS_SECONDS", "2592000" if SESSION_COOKIE_SECURE else "0"))
+SILENCED_SYSTEM_CHECKS = [
+    "security.W008",  # SSL redirect: the proxy does it
+    "security.W005", "security.W021",  # HSTS for subdomains/preload: reaches beyond this site, the owner's call
+]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -56,6 +66,8 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "drf_spectacular",
+    "drf_spectacular_sidecar",
     "huey.contrib.djhuey",
     "accounts",
     "connectors",
@@ -69,6 +81,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "config.middleware.RequestIdMiddleware",
+    "config.middleware.ContentSecurityPolicyMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -96,31 +110,43 @@ TEMPLATES = [
     },
 ]
 
-# --- Database: SQLite by default; set DATABASE_URL=postgres://user:pass@host:5432/db to switch.
-_db_url = env("DATABASE_URL", "")
-if _db_url.startswith(("postgres://", "postgresql://")):
-    _p = urlparse(_db_url)
-    DATABASES = {
-        "default": {
+# --- Database: SQLite by default; set DATABASE_URL=postgres://user:pass@host:5432/db to switch
+# (needs `pip install -r requirements-postgres.txt`). The test suite reads
+# AIFLOW_TEST_DATABASE_URL instead, so a developer's DATABASE_URL never leaks into tests.
+
+def _database_config(url):
+    if url.startswith(("postgres://", "postgresql://")):
+        p = urlparse(url)
+        return {
             "ENGINE": "django.db.backends.postgresql",
-            "NAME": _p.path.lstrip("/"),
-            "USER": _p.username or "",
-            "PASSWORD": _p.password or "",
-            "HOST": _p.hostname or "",
-            "PORT": _p.port or 5432,
+            "NAME": unquote(p.path.lstrip("/")),
+            "USER": unquote(p.username or ""),
+            "PASSWORD": unquote(p.password or ""),
+            "HOST": p.hostname or "",
+            "PORT": p.port or 5432,
+            "OPTIONS": dict(parse_qsl(p.query)),  # e.g. ?sslmode=require
+            "CONN_MAX_AGE": int(env("DB_CONN_MAX_AGE", "60")),
+            "CONN_HEALTH_CHECKS": True,
         }
+    return {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": DATA_DIR / "db.sqlite3",
+        "OPTIONS": {
+            # web + worker share one file: WAL lets readers run during a write,
+            # IMMEDIATE takes the write lock up front instead of failing mid-transaction.
+            "timeout": 20,
+            "transaction_mode": "IMMEDIATE",
+            "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=20000;",
+        },
     }
-else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": DATA_DIR / "db.sqlite3",
-            "OPTIONS": {"timeout": 20},
-        }
-    }
+
+
+DATABASES = {"default": _database_config(env("AIFLOW_TEST_DATABASE_URL", "") or env("DATABASE_URL", ""))}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
 ]
 
 LANGUAGE_CODE = "en-us"
@@ -156,7 +182,47 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
     + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.ApiThrottle"],  # rates: AIFLOW["THROTTLE_RATES"]
+    # How many proxies to trust for the client address; without one, X-Forwarded-For is forgeable.
+    "NUM_PROXIES": 1 if env_bool("BEHIND_PROXY", False) else 0,
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# --- API docs: /api/schema/ (OpenAPI 3.1) and /api/docs/. Swagger UI is served
+# from our own static files (sidecar), never a CDN.
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AIFlow API",
+    "DESCRIPTION": API_DESCRIPTION,
+    "VERSION": "1.0.0",
+    "OAS_VERSION": "3.1.0",
+    "SCHEMA_PATH_PREFIX": "/api/",
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.IsAuthenticated"],
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "config.api.document_errors",
+        "execution.openapi.add_public_endpoints",
+    ],
+    "ENUM_NAME_OVERRIDES": {
+        "RunStatusEnum": "execution.models.Run.STATUS",
+        "RunModeEnum": "execution.models.Run.MODE",
+        "RunStepStatusEnum": "execution.models.RunStep.STATUS",
+        "DocumentStatusEnum": "knowledge_base.models.Document.STATUSES",
+    },
+}
+
+# --- Cache: holds the rate-limit counters, so in production every web process
+# must share it. Files under data/ do that without extra infrastructure.
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"} if DEBUG else {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": DATA_DIR / "cache",
+        "OPTIONS": {"MAX_ENTRIES": 10000},  # the default (300) would evict live counters
+    },
 }
 
 # --- Background tasks: Huey on SQLite (zero extra infrastructure).
@@ -170,7 +236,8 @@ HUEY = {
     "name": "aiflow",
     "filename": str(DATA_DIR / "huey.sqlite3"),
     "immediate": TASKS_EAGER,
-    "consumer": {"workers": int(env("HUEY_WORKERS", "2")), "periodic": True},
+    # max_delay: an idle worker looks for new runs at least once a second (huey's default is 10)
+    "consumer": {"workers": int(env("HUEY_WORKERS", "2")), "periodic": True, "max_delay": 1.0},
 }
 
 # --- Email (Notification block). Console backend by default.
@@ -189,11 +256,47 @@ DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "aiflow@localhost")
 CREDENTIAL_ENCRYPTION_KEY = env("CREDENTIAL_ENCRYPTION_KEY", "")
 
 AIFLOW = {
-    "ALLOW_SIGNUP": env_bool("ALLOW_SIGNUP", True),
-    "ENABLE_CODE_BLOCK": env_bool("ENABLE_CODE_BLOCK", True),  # see README caveats
+    # Both default to ON only in DEBUG. In production an open signup page plus the
+    # Code block would let any visitor run Python on the server (see README).
+    "ALLOW_SIGNUP": env_bool("ALLOW_SIGNUP", DEBUG),
+    "ENABLE_CODE_BLOCK": env_bool("ENABLE_CODE_BLOCK", DEBUG),
+    # Whether blocks, agent tools, KB ingest and provider base URLs may reach
+    # private addresses (localhost, LAN), e.g. a local Ollama. ON only in DEBUG.
+    "ALLOW_PRIVATE_NETWORK": env_bool("ALLOW_PRIVATE_NETWORK", DEBUG),
     "MAX_SUBWORKFLOW_DEPTH": int(env("MAX_SUBWORKFLOW_DEPTH", "5")),
     "MAX_AGENT_ITERATIONS": int(env("MAX_AGENT_ITERATIONS", "12")),
     "SYNC_RUN_TIMEOUT": int(env("SYNC_RUN_TIMEOUT", "120")),  # seconds, API mode ?sync=1
     "HTTP_BLOCK_TIMEOUT": int(env("HTTP_BLOCK_TIMEOUT", "60")),
+    # Behind nginx: the internal location that maps to MEDIA_ROOT, so nginx sends
+    # files after the app has checked access. Empty = the app streams them.
+    "X_ACCEL_PREFIX": env("X_ACCEL_PREFIX", ""),
+    # Requests allowed per API key, webhook, signed-in user, and (login) client
+    # address + user name. Empty = no limit.
+    "THROTTLE_RATES": {
+        "public_run": env("THROTTLE_PUBLIC_RUN", "60/min"),
+        "webhook": env("THROTTLE_WEBHOOK", "60/min"),
+        "api": env("THROTTLE_API", "600/min"),
+        "login": env("THROTTLE_LOGIN", "5/min"),
+    },
+    # Queued + running runs one pipeline may have before API and webhook callers get a 429.
+    "MAX_CONCURRENT_RUNS": int(env("MAX_CONCURRENT_RUNS", "10")),
     "STEP_IO_TRUNCATE": int(env("STEP_IO_TRUNCATE", "20000")),  # chars stored per value
+    # A running run with no step progress for this long is marked failed by
+    # the worker's reaper (crashed/killed worker, gunicorn timeout in eager mode).
+    "RUN_STALE_AFTER": int(env("RUN_STALE_AFTER", "1800")),
+}
+
+# --- Logging: one JSON object per line on stdout (journald / docker logs).
+LOG_LEVEL = env("LOG_LEVEL", "INFO")
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"json": {"()": "config.logging.JsonFormatter"}},
+    "handlers": {"stdout": {"class": "logging.StreamHandler", "formatter": "json"}},
+    "root": {"handlers": ["stdout"], "level": "WARNING"},
+    "loggers": {
+        "aiflow": {"handlers": ["stdout"], "level": LOG_LEVEL, "propagate": False},
+        "django.request": {"handlers": ["stdout"], "level": "WARNING", "propagate": False},
+        "huey": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
+    },
 }

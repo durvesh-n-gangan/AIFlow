@@ -18,13 +18,14 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (function () {
   const AF = window.AF, el = AF.el;
   const RUN_ID = "{{ run_id }}";
   const TERMINAL = { succeeded: 1, failed: 1, cancelled: 1 };
   let timer = null;
   const openSteps = {};   // step id → bool, preserved across polls
+  let shownCards = "";
 
   function stat(k, v) {
     return el("div", { class: "stat-card" }, [
@@ -70,16 +71,21 @@
 
     // approval / budget card
     const ap = document.getElementById("approval");
-    ap.innerHTML = "";
-    if (run.status === "waiting") {
-      (run.steps || []).filter(function (s) { return s.status === "waiting"; })
-        .forEach(function (s) { ap.appendChild(approvalCard(run, s)); });
-    }
-    if (run.status === "failed" && run.error) {
-      ap.appendChild(el("div", { class: "approvalcard", style: "border-color:#4b2630;background:#1c0f14" }, [
-        el("p", { class: "eyebrow", style: "color:var(--red)" }, "Run failed"),
-        el("pre", { class: "io" }, run.error),
-      ]));
+    const waiting = run.status !== "waiting" ? [] :
+      (run.steps || []).filter(function (s) { return s.status === "waiting"; });
+    const failure = run.status === "failed" ? run.error : "";
+    // keep unchanged cards: rebuilding them on every poll would drop the reviewer's edits
+    const cards = JSON.stringify([waiting.map(function (s) { return [s.id, s.pause_payload]; }), failure]);
+    if (cards !== shownCards) {
+      shownCards = cards;
+      ap.innerHTML = "";
+      waiting.forEach(function (s) { ap.appendChild(approvalCard(run, s)); });
+      if (failure) {
+        ap.appendChild(el("div", { class: "approvalcard", style: "border-color:#4b2630;background:#1c0f14" }, [
+          el("p", { class: "eyebrow", style: "color:var(--red)" }, "Run failed"),
+          el("pre", { class: "io" }, failure),
+        ]));
+      }
     }
 
     // inputs / outputs

@@ -226,9 +226,10 @@ in pgvector/FAISS if you outgrow it.
 declared schema. *Benefit:* new blocks are backend-only. *Cost:* the config
 field types are a fixed vocabulary (though a generous one).
 
-**Migrations are generated on your machine, not shipped.** You run
-`makemigrations` during setup. *Benefit:* the schema always matches your exact
-Django version. *Cost:* one extra setup command (the scripts do it for you).
+**Migrations ship with the code.** You only ever run `migrate`. *Benefit:* every
+install has the same, reviewed schema, and upgrades can carry data along.
+*Cost:* a model change needs its migration in the same commit (see
+`docs/adr/0004-commit-migrations.md`).
 
 **Cost figures are estimates** from an editable pricing table
 (`usage/pricing.py`). Models not in the table count as $0. Always reconcile
@@ -251,7 +252,6 @@ cp .env.example .env
 #      python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 
 # 3. create the database schema
-python manage.py makemigrations accounts connectors pipelines execution knowledge_base usage templates_library
 python manage.py migrate
 
 # 4. create your login
@@ -282,9 +282,10 @@ set `TASKS_EAGER=false` in `.env`, then in a second terminal run
 | `DEBUG` | `true` | Verbose errors + relaxed cookies. **`false` in production.** |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Comma-separated hostnames allowed to serve the site. |
 | `CSRF_TRUSTED_ORIGINS` | *(empty)* | Full origins (e.g. `https://flow.example.com`) trusted for POSTs. |
-| `ALLOW_SIGNUP` | `true` | Whether the public `/signup/` page works. Turn off for a public instance. |
+| `ALLOW_SIGNUP` | `= DEBUG` | Whether the public `/signup/` page works. Never together with the Code block in production: the app won't start. |
 | `TASKS_EAGER` | `true` | `true` = run inline (no worker); `false` = queue to Huey (needs `run_huey`, enables schedules). |
-| `ENABLE_CODE_BLOCK` | `true` | Whether the Code block is usable. Turn off if untrusted users have accounts. |
+| `ENABLE_CODE_BLOCK` | `= DEBUG` | Whether the Code block is usable. Leave off if untrusted users have accounts. |
+| `ALLOW_PRIVATE_NETWORK` | `= DEBUG` | Whether pipelines may reach localhost and your LAN, e.g. a local Ollama. |
 | `DATABASE_URL` | *(SQLite)* | Set to a `postgres://…` URL to use Postgres. |
 | `EMAIL_BACKEND` etc. | console | The Notify block + approval emails. Console prints to stdout; configure SMTP for real mail. |
 | `BEHIND_PROXY` | `false` | `true` makes Django trust `X-Forwarded-Proto` from nginx/Traefik/Caddy. |
@@ -294,6 +295,12 @@ set `TASKS_EAGER=false` in `.env`, then in a second terminal run
 | `MAX_SUBWORKFLOW_DEPTH` | `5` | Loop/sub-workflow nesting limit. |
 | `MAX_AGENT_ITERATIONS` | `12` | Max ReAct steps before an agent gives up. |
 | `HTTP_BLOCK_TIMEOUT` | `60` | Timeout for the HTTP request block. |
+| `MAX_CONCURRENT_RUNS` | `10` | Active runs one pipeline may have before API and webhook callers get a `429`. |
+
+`.env.example` lists the rest (rate limits, HSTS, nginx file serving).
+
+With `DEBUG=false` the app refuses to start with the development `SECRET_KEY`, no
+`CREDENTIAL_ENCRYPTION_KEY`, or `TASKS_EAGER=true`; the message says what to change.
 
 ---
 
@@ -355,8 +362,8 @@ This starts a `web` container on port 8000 and a `worker` container, both
 sharing one `aiflow-data` volume (holds SQLite, uploads, vectors). Put your
 panel's proxy (or any reverse proxy) in front for the domain and HTTPS.
 
-`Dockerfile` builds the image; `deploy/docker-entrypoint.sh` runs migrations
-once (web role only) then launches either gunicorn or the worker;
+`Dockerfile` builds the image; `deploy/docker-entrypoint.sh` runs migrations and
+collects static files (web role only) then launches either gunicorn or the worker;
 `docker-compose.yml` wires the two together.
 
 ---
@@ -430,7 +437,8 @@ Save it under `blocks/builtin/` and make sure it's imported at startup. That's
 it — the palette entry and the config-panel UI are generated from the schema.
 Inside `run`, `ctx` gives you `.inputs`, `.config`, `.variables`, `.trigger`,
 `.render()` for `{{ }}` templating, `.llm(...)`, `.embed_texts(...)`,
-`.log(...)`, and `.require(key)`. Raise `PauseExecution` to pause for approval;
+`.http(...)` for web requests (never `requests` directly), `.open_file(...)` for
+file inputs, `.log(...)`, and `.require(key)`. Raise `PauseExecution` to pause for approval;
 raise `BlockError` for a clean failure.
 
 Config field types available: `text, textarea, number, checkbox, select, json,
@@ -455,10 +463,13 @@ code.
 AIFlow is a **single-trust-domain** application: it assumes everyone with an
 account is trusted. Specifically:
 
-- **The HTTP block** can reach any URL, and **the Code block** runs Python in a
+- **The HTTP block** can call any public URL (private addresses need
+  `ALLOW_PRIVATE_NETWORK=true`), and **the Code block** runs Python in a
   restricted namespace that stops *accidents*, not a determined attacker. If
-  untrusted people can get accounts, set `ENABLE_CODE_BLOCK=false` and treat the
+  untrusted people can get accounts, keep `ENABLE_CODE_BLOCK` off and treat the
   HTTP block as a capability you're granting them.
+- **Credentials only go to their allowed hosts**, and uploaded files only to their
+  owner or the API key of the pipeline that made them.
 - **Set `CREDENTIAL_ENCRYPTION_KEY`** before storing any real API key. With the
   unset default a key is derived from `SECRET_KEY`, which is weaker; and if you
   ever lose/change the key, every stored credential becomes undecryptable.
@@ -475,10 +486,11 @@ account is trusted. Specifically:
 
 ## 16. Troubleshooting
 
-**`makemigrations`/`migrate` errors on first run** — make sure you passed all
-seven app names to `makemigrations` (see step 3 in Running it locally). This is
-the first real integration point; most first-run issues surface and resolve
-here.
+**`migrate` stops with `aiflow.E001`–`E004`** — a production setting in `.env` is
+missing or unsafe. The hint under each error says what to set.
+
+**“… is a private or internal address”** — pipelines can't reach your own network by
+default in production. Set `ALLOW_PRIVATE_NETWORK=true` if you need it (e.g. for Ollama).
 
 **Schedules never fire** — schedules only run when a worker is running. Set
 `TASKS_EAGER=false` and start `python manage.py run_huey` (the VPS/Docker setups

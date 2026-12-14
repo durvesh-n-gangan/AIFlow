@@ -17,7 +17,7 @@ Group=aiflow
 WorkingDirectory=/opt/aiflow
 ExecStart=/opt/aiflow/venv/bin/gunicorn config.wsgi:application \
     --bind 127.0.0.1:8001 \
-    --workers 3 \
+    --workers 3 --worker-class gthread --threads 4 \
     --timeout 180 \
     --access-logfile - --error-logfile -
 Restart=always

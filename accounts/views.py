@@ -3,6 +3,8 @@ from django.contrib.auth import login
 from django.contrib.auth.forms import UserCreationForm
 from django.http import Http404
 from django.shortcuts import redirect, render
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
@@ -22,6 +24,17 @@ def signup(request):
     return render(request, "auth/signup.html", {"form": form})
 
 
+_SETTINGS = inline_serializer("Settings", {
+    "default_chat_credential": serializers.IntegerField(allow_null=True, required=False),
+    "default_chat_model": serializers.CharField(allow_blank=True, required=False),
+    "default_embed_credential": serializers.IntegerField(allow_null=True, required=False),
+    "default_embed_model": serializers.CharField(allow_blank=True, required=False),
+    "notify_email": serializers.CharField(allow_blank=True, required=False),
+})
+
+
+@extend_schema(methods=["GET"], responses=_SETTINGS)
+@extend_schema(methods=["PUT"], request=_SETTINGS, responses=_SETTINGS)
 @api_view(["GET", "PUT"])
 def settings_api(request):
     obj, _ = UserSettings.objects.get_or_create(user=request.user)

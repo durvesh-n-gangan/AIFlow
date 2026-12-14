@@ -1,0 +1,19 @@
+# `COPY . .` must never put secrets or local data into the image.
+.env
+.env.*
+data/
+*.sqlite3*
+media/
+staticfiles/
+
+.git/
+.github/
+.venv/
+venv/
+**/__pycache__/
+.coverage*
+.*_cache/
+.DS_Store
+test-results/
+tests/
+plans/

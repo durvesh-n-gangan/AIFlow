@@ -30,6 +30,9 @@ class OpenAIProvider(Provider):
     def _base(self, config):
         return (config.get("base_url") or self.default_base_url).rstrip("/")
 
+    def api_base(self, config):
+        return config.get("base_url") or self.default_base_url
+
     def _headers(self, secret, config):
         headers = {"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
         if config.get("organization"):
@@ -111,6 +114,9 @@ class OpenAICompatibleProvider(OpenAIProvider):
         {"key": "api_key", "label": "API key (use 'none' if the server needs none)", "secret": True},
         {"key": "base_url", "label": "Base URL (e.g. http://localhost:11434/v1)", "secret": False},
     ]
+
+    def api_base(self, config):
+        return config.get("base_url") or ""
 
     def _base(self, config):
         base = config.get("base_url")

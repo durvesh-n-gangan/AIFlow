@@ -50,6 +50,12 @@ class Run(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "-id"], name="run_user_id_idx"),  # runs list (cursor order)
+            models.Index(fields=["workflow", "-id"], name="run_wf_id_idx"),  # ?workflow=
+            models.Index(fields=["user", "-created_at"], name="run_user_created_idx"),  # usage summary
+            models.Index(fields=["status", "started_at"], name="run_status_started_idx"),  # reaper
+        ]
 
     def __str__(self):
         return f"Run #{self.id} {self.workflow_name} [{self.status}]"
@@ -79,6 +85,9 @@ class RunStep(models.Model):
 
     input = models.JSONField(default=dict, blank=True)
     output = models.JSONField(default=dict, blank=True)
+    # Exact copy of ``output`` kept only while the run is in flight and only
+    # when ``output`` had to be truncated — resume replays this (D7).
+    output_full = models.JSONField(null=True, blank=True)
     logs = models.TextField(blank=True, default="")
     error = models.TextField(blank=True, default="")
 
@@ -101,6 +110,22 @@ class RunStep(models.Model):
         if self.started_at and self.finished_at:
             return (self.finished_at - self.started_at).total_seconds()
         return None
+
+
+class RunFile(models.Model):
+    """A file uploaded for a run, or produced by one. Reached by id, never by path."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="run_files")
+    run = models.ForeignKey(Run, on_delete=models.SET_NULL, null=True, blank=True,
+                            related_name="files")  # set on files a run produced
+    file = models.FileField(upload_to="run_uploads/")
+    name = models.CharField(max_length=100)
+    mime = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
 
 
 class MemoryStore(models.Model):

@@ -20,16 +20,24 @@
     </div>
   </div>
   <div id="tbl"></div>
+  <div class="actions" id="pager" style="display:none;justify-content:flex-end;gap:8px;margin-top:14px">
+    <button class="btn sm" id="pg-newer">← Newer</button>
+    <button class="btn sm" id="pg-older">Older →</button>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (function () {
   const AF = window.AF, el = AF.el;
   const box = document.getElementById("tbl");
   const statusSel = document.getElementById("f-status");
   const wfFilter = new URLSearchParams(location.search).get("workflow");
+  const pager = document.getElementById("pager");
+  const newer = document.getElementById("pg-newer"), older = document.getElementById("pg-older");
   let timer = null;
+  let pageUrl = null;  // null = newest page; otherwise a cursor link from the API
+  let seq = 0;         // drops replies that arrive after the user has moved on
 
   if (wfFilter) {
     const head = document.querySelector(".pagehead .actions");
@@ -38,13 +46,20 @@
   }
 
   async function load() {
-    let runs;
+    const mine = ++seq;
+    let data;
     const params = new URLSearchParams();
     if (statusSel.value) params.set("status", statusSel.value);
     if (wfFilter) params.set("workflow", wfFilter);
     const q = params.toString() ? "?" + params.toString() : "";
-    try { runs = await AF.api("/api/runs/" + q); }
-    catch (e) { AF.toast(e.message, true); return; }
+    try { data = await AF.api(pageUrl || "/api/runs/" + q); }
+    catch (e) { if (mine === seq) AF.toast(e.message, true); return; }
+    if (mine !== seq) return;
+    const runs = data.results;
+
+    pager.style.display = data.next || data.previous ? "flex" : "none";
+    bindPage(newer, data.previous);
+    bindPage(older, data.next);
 
     if (!runs.length) {
       box.innerHTML = "";
@@ -82,7 +97,17 @@
     box.appendChild(table);
   }
 
-  statusSel.addEventListener("change", load);
+  /* Links are absolute; keep only path + query so a proxy's scheme can't matter. */
+  function bindPage(btn, link) {
+    btn.disabled = !link;
+    btn.onclick = link ? function () {
+      const u = new URL(link, location.href);
+      pageUrl = u.pathname + u.search;
+      load();
+    } : null;
+  }
+
+  statusSel.addEventListener("change", function () { pageUrl = null; load(); });
   function tick() { load(); timer = setTimeout(tick, 3000); }
   tick();
   window.addEventListener("pagehide", function () { clearTimeout(timer); });

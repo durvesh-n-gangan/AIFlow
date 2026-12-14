@@ -13,11 +13,15 @@ fi
 
 echo "==> deps + migrations + static"
 "$APP_DIR/venv/bin/pip" install -q -r requirements.txt gunicorn
-sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py makemigrations -v 0 \
-    accounts connectors pipelines execution knowledge_base usage templates_library || true
+chown -R aiflow:aiflow "$APP_DIR"  # files copied over as root must be readable by the app user
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py migrate -v 0
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py collectstatic -v 0 --noinput
-chown -R aiflow:aiflow "$APP_DIR"
+
+if grep -qs "location /media/" /etc/nginx/sites-available/aiflow; then
+    echo "!!  nginx still serves uploads to anyone at /media/. In /etc/nginx/sites-available/aiflow"
+    echo "    replace the 'location /media/' block with the '/protected-media/' one from deploy/nginx.conf,"
+    echo "    add X_ACCEL_PREFIX=/protected-media/ to .env, then: nginx -t && systemctl reload nginx"
+fi
 
 echo "==> restart"
 systemctl restart aiflow aiflow-worker

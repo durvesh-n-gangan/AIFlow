@@ -1,37 +1,70 @@
 """Run management API + the two public entry points (API mode, webhooks)."""
 from __future__ import annotations
 
+import hmac
 import json
 import time
-import uuid as uuid_mod
+from urllib.parse import quote
 
 from django.conf import settings
-from django.core.files.storage import default_storage
-from django.http import JsonResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_http_methods
-from rest_framework import mixins, viewsets
-from rest_framework.decorators import action, api_view
+from django.views.decorators.http import require_GET, require_http_methods, require_safe
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view, inline_serializer
+from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action, api_view, parser_classes
+from rest_framework.pagination import CursorPagination
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
-from .models import Run
+from config.api import ErrorSerializer, int_query_param
+from config.throttling import throttled, too_many
+
+from .files import confined, save_run_file
+from .models import Run, RunFile
+from .openapi import input_contract, pipeline_openapi
 from .serializers import RunDetailSerializer, RunListSerializer
-from .services import enqueue_run, start_run
+from .services import RunLimitReached, cancel_run, enqueue_run, resolve_waiting_step, start_run
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
 
+class RunCursorPagination(CursorPagination):
+    """Newest first. Ordered by id, not created_at: the cursor needs a unique
+    position, or tied rows make it fall back to an offset that new runs shift."""
+
+    ordering = "-id"
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 200
+
+    def get_paginated_response_schema(self, schema):
+        link = {"type": ["string", "null"], "format": "uri"}  # DRF's version uses 3.0-only "nullable"
+        return {"type": "object", "required": ["next", "previous", "results"],
+                "properties": {"next": link, "previous": link, "results": schema}}
+
+
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter("workflow", int, description="Only runs of this pipeline (id)."),
+    OpenApiParameter("status", str, enum=[value for value, _ in Run.STATUS]),
+]))
 class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
                  viewsets.GenericViewSet):
     """Read + control runs. Creation happens via workflow ``run`` action,
     schedules, webhooks or the public API — never directly here."""
 
+    queryset = Run.objects.none()  # model hint for the API schema; see get_queryset
+    pagination_class = RunCursorPagination
+
     def get_queryset(self):
-        qs = Run.objects.filter(user=self.request.user).order_by("-created_at")
-        wf = self.request.query_params.get("workflow")
+        qs = Run.objects.filter(user=self.request.user)
+        if self.action != "list":
+            return qs
+        wf = int_query_param(self.request, "workflow")
         status_f = self.request.query_params.get("status")
-        if wf:
+        if wf is not None:
             qs = qs.filter(workflow_id=wf)
         if status_f:
             qs = qs.filter(status=status_f)
@@ -40,12 +73,15 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
     def get_serializer_class(self):
         return RunListSerializer if self.action == "list" else RunDetailSerializer
 
-    def list(self, request, *args, **kwargs):
-        qs = self.get_queryset()[:200]
-        return Response(self.get_serializer(qs, many=True).data)
-
     # ---- controls -----------------------------------------------------------
 
+    @extend_schema(
+        request=inline_serializer("ApprovalDecision", {
+            "decision": serializers.ChoiceField(["approve", "reject"]),
+            "step_id": serializers.IntegerField(required=False, help_text="Defaults to the waiting step."),
+            "value": serializers.JSONField(required=False, help_text="Edited value for a human approval."),
+        }),
+        responses={200: RunDetailSerializer, 400: ErrorSerializer})
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         """Resolve a waiting step (human approval or budget gate), then requeue.
@@ -53,61 +89,26 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
         Body: {"step_id": int, "decision": "approve"|"reject", "value": optional}
         """
         run = self.get_object()
-        if run.status != "waiting":
-            return Response({"detail": "Run is not waiting."}, status=400)
-        decision = (request.data or {}).get("decision")
-        if decision not in ("approve", "reject"):
-            return Response({"detail": "decision must be approve or reject."}, status=400)
-        step = run.steps.filter(id=(request.data or {}).get("step_id"), status="waiting").first()
-        if step is None:
-            step = run.steps.filter(status="waiting").first()
-        if step is None:
-            return Response({"detail": "No waiting step found."}, status=400)
-
-        if step.pause_kind == "budget":
-            if decision == "reject":
-                run.status = "cancelled"
-                run.error = "Budget gate rejected."
-                run.finished_at = timezone.now()
-                run.save(update_fields=["status", "error", "finished_at"])
-                step.status = "failed"
-                step.error = "Budget gate rejected."
-                step.finished_at = timezone.now()
-                step.save()
-                return Response(RunDetailSerializer(run).data)
-            run.budget_override = True
-            step.status = "pending"
-            step.pause_kind = ""
-            step.pause_payload = {}
-            step.approval = {}
-            step.save()
-        else:  # human approval — engine consumes step.approval on resume
-            approval = {"decision": decision, "at": timezone.now().isoformat()}
-            if "value" in (request.data or {}):
-                approval["value"] = request.data.get("value")
-            step.approval = approval
-            step.save(update_fields=["approval"])
-
-        run.status = "queued"
-        run.save(update_fields=["status", "budget_override"])
-        enqueue_run(run.id)
+        data = request.data or {}
+        try:
+            resolve_waiting_step(run, data.get("decision"), step_id=data.get("step_id"),
+                                 value=data.get("value"), has_value="value" in data)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
         run.refresh_from_db()
         return Response(RunDetailSerializer(run).data)
 
+    @extend_schema(request=None, responses={200: RunDetailSerializer, 400: ErrorSerializer})
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         run = self.get_object()
         if run.status in TERMINAL:
             return Response({"detail": "Run already finished."}, status=400)
-        if run.status in ("queued", "waiting"):
-            run.status = "cancelled"
-            run.finished_at = timezone.now()
-            run.save(update_fields=["status", "finished_at"])
-        else:  # running — engine polls for this between steps
-            run.status = "cancel_requested"
-            run.save(update_fields=["status"])
+        cancel_run(run)
+        run.refresh_from_db()
         return Response(RunDetailSerializer(run).data)
 
+    @extend_schema(request=None, responses={201: RunDetailSerializer})
     @action(detail=True, methods=["post"])
     def rerun(self, request, pk=None):
         """Re-execute against the original snapshot — works even if the
@@ -130,56 +131,91 @@ class RunViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
 
 # ---- file upload for run forms ----------------------------------------------
 
+@extend_schema(
+    request=inline_serializer("RunFileUpload", {"file": serializers.FileField()}),
+    responses={201: inline_serializer("RunFile", {
+        "id": serializers.UUIDField(), "name": serializers.CharField(),
+        "mime": serializers.CharField(), "url": serializers.CharField(),
+    }), 400: ErrorSerializer})
 @api_view(["POST"])
+@parser_classes([MultiPartParser])
 def upload_run_file(request):
-    """Accept one multipart file; store under MEDIA_ROOT/run_uploads/.
-    Returns the {path, name, mime, url} dict that ``file``-type ports expect."""
+    """Store one multipart file and return the {id, name, mime, url} value that
+    ``file``-type inputs expect."""
     f = request.FILES.get("file")
     if not f:
         return Response({"detail": "No file provided."}, status=400)
-    safe_name = f.name.replace("/", "_").replace("\\", "_")[-100:]
-    rel = f"run_uploads/{uuid_mod.uuid4().hex[:10]}_{safe_name}"
-    saved = default_storage.save(rel, f)
-    return Response({
-        "path": saved,
-        "name": safe_name,
-        "mime": f.content_type or "application/octet-stream",
-        "url": settings.MEDIA_URL + saved,
-    }, status=201)
+    return Response(save_run_file(request.user, f.name, f.content_type, f), status=201)
+
+
+INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}  # not SVG: it can carry scripts
+
+
+@require_safe
+def serve_file(request, file_id):
+    """Download a run file: for its owner's session, or for the API key of the
+    pipeline whose run produced it."""
+    record = RunFile.objects.filter(id=file_id).select_related("run").first()
+    raw_key = request.headers.get("X-API-Key")
+    if request.user.is_authenticated:
+        allowed = record is not None and record.user_id == request.user.id
+    elif raw_key:
+        allowed = (record is not None and record.run is not None
+                   and _find_key(record.run.workflow_id, raw_key) is not None)
+    else:
+        return JsonResponse({"detail": "Sign in, or send the X-API-Key of the pipeline that made this file."},
+                            status=403)
+    if not allowed or not confined(record) or not record.file.storage.exists(record.file.name):
+        return JsonResponse({"detail": "Not found."}, status=404)
+
+    inline = record.mime in INLINE_TYPES
+    accel = settings.AIFLOW.get("X_ACCEL_PREFIX")
+    if accel:  # nginx sends the bytes (see deploy/nginx.conf)
+        response = HttpResponse(content_type=record.mime)
+        response["X-Accel-Redirect"] = accel + quote(record.file.name)
+        response["Content-Disposition"] = content_disposition_header(not inline, record.name)
+    else:
+        response = FileResponse(record.file.open(), content_type=record.mime, as_attachment=not inline,
+                                filename=record.name)
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response["Cache-Control"] = "private"
+    return response
 
 
 # ---- public endpoints (token-authenticated, csrf-exempt) ---------------------
 
-def _authed_workflow(request, workflow_uuid):
-    """Resolve workflow + validate X-API-Key. Returns (workflow, key) or
-    (None, JsonResponse error)."""
-    from pipelines.models import PipelineApiKey, Workflow
+def _find_key(workflow_id, raw):
+    from pipelines.models import PipelineApiKey
+
+    key = PipelineApiKey.objects.filter(workflow_id=workflow_id, prefix=raw[:12]).first()
+    return key if key and hmac.compare_digest(key.key_hash, PipelineApiKey.hash_key(raw)) else None
+
+
+def _authed_workflow(request, workflow_uuid, allow_query_key=True):
+    """Resolve workflow + validate X-API-Key. Returns ((workflow, key), None)
+    or (None, JsonResponse error); calls count towards the key's rate limit."""
+    from pipelines.models import Workflow
 
     workflow = Workflow.objects.filter(uuid=workflow_uuid).first()
     if workflow is None:
         return None, JsonResponse({"detail": "Unknown pipeline."}, status=404)
-    raw = request.headers.get("X-API-Key") or request.GET.get("api_key") or ""
+    raw = request.headers.get("X-API-Key") or ""
+    via_query = False
+    if not raw and allow_query_key and request.GET.get("api_key"):
+        # Deprecated: query strings end up in proxy access logs and referrers.
+        raw, via_query = request.GET["api_key"], True
     if not raw:
         return None, JsonResponse({"detail": "Missing X-API-Key header."}, status=401)
-    key = PipelineApiKey.objects.filter(workflow=workflow, prefix=raw[:12]).first()
-    if key is None or key.key_hash != PipelineApiKey.hash_key(raw):
+    key = _find_key(workflow.id, raw)
+    if key is None:
         return None, JsonResponse({"detail": "Invalid API key."}, status=403)
+    limited = throttled("public_run", key.pk, request)
+    if limited:
+        return None, limited
+    key.via_query = via_query
     key.last_used = timezone.now()
     key.save(update_fields=["last_used"])
     return (workflow, key), None
-
-
-def _input_schema(graph):
-    """Describe the pipeline contract from its Input/Output blocks."""
-    from blocks.builtin.io import InputBlock, OutputBlock
-
-    fields, outputs = [], []
-    for node in graph.get("nodes", []):
-        if node.get("type") == "input":
-            fields.extend(InputBlock.runtime_fields(node.get("config") or {}))
-        elif node.get("type") == "output":
-            outputs.append(OutputBlock.output_key(node))
-    return {"inputs": fields, "outputs": outputs}
 
 
 @csrf_exempt
@@ -195,12 +231,41 @@ def public_run(request, workflow_uuid):
     if err:
         return err
     workflow, key = resolved
+    response = _public_run(request, workflow, key)
+    if getattr(key, "via_query", False):
+        response["Deprecation"] = "true"
+        response["Link"] = '<X-API-Key header>; rel="alternate"'
+    return response
 
+
+@require_GET
+def public_run_openapi(request, workflow_uuid):
+    """OpenAPI 3.1 document for one pipeline — feed it to a client generator."""
+    resolved, err = _authed_workflow(request, workflow_uuid, allow_query_key=False)
+    if err:
+        return err
+    return JsonResponse(pipeline_openapi(resolved[0], request.build_absolute_uri("/").rstrip("/")))
+
+
+def _validation_error(workflow):
+    from pipelines.validation import validate_workflow
+
+    problems = validate_workflow(workflow)
+    if problems["errors"]:
+        return JsonResponse({"detail": "Workflow has errors.", "validation": problems}, status=400)
+    return None
+
+
+def _busy():
+    return too_many("This pipeline already has its maximum number of active runs. Try again shortly.", 10)
+
+
+def _public_run(request, workflow, key):
     if request.method == "GET":
         return JsonResponse({
             "pipeline": workflow.name,
             "uuid": str(workflow.uuid),
-            **_input_schema(workflow.graph()),
+            **input_contract(workflow.graph()),
         })
 
     try:
@@ -209,9 +274,15 @@ def public_run(request, workflow_uuid):
             raise ValueError
     except ValueError:
         return JsonResponse({"detail": "Body must be a JSON object."}, status=400)
+    invalid = _validation_error(workflow)
+    if invalid:
+        return invalid
 
-    run = start_run(workflow.user, workflow, mode="api", inputs=body,
-                    triggered_by=f"api:{key.prefix}")
+    try:
+        run = start_run(workflow.user, workflow, mode="api", inputs=body,
+                        triggered_by=f"api:{key.prefix}")
+    except RunLimitReached:
+        return _busy()
 
     if request.GET.get("sync") in ("1", "true", "yes"):
         deadline = time.monotonic() + settings.AIFLOW.get("SYNC_RUN_TIMEOUT", 120)
@@ -230,6 +301,7 @@ def public_run(request, workflow_uuid):
             },
         }, status=200 if run.status == "succeeded" else 207)
 
+    run.refresh_from_db(fields=["status"])  # eager mode has already run it
     return JsonResponse(
         {"run_id": run.id, "uuid": str(run.uuid), "status": run.status}, status=202)
 
@@ -245,6 +317,9 @@ def webhook_trigger(request, token):
         "workflow", "workflow__user").first()
     if hook is None:
         return JsonResponse({"detail": "Unknown or disabled webhook."}, status=404)
+    limited = throttled("webhook", hook.pk, request)
+    if limited:
+        return limited
 
     if (request.content_type or "").startswith("application/json"):
         try:
@@ -255,8 +330,15 @@ def webhook_trigger(request, token):
             return JsonResponse({"detail": "Invalid JSON body."}, status=400)
     else:
         payload = request.POST.dict()
+    invalid = _validation_error(hook.workflow)
+    if invalid:
+        return invalid
 
-    run = start_run(hook.workflow.user, hook.workflow, mode="webhook",
-                    inputs=payload, triggered_by="webhook")
+    try:
+        run = start_run(hook.workflow.user, hook.workflow, mode="webhook",
+                        inputs=payload, triggered_by="webhook")
+    except RunLimitReached:
+        return _busy()
+    run.refresh_from_db(fields=["status"])
     return JsonResponse(
         {"run_id": run.id, "uuid": str(run.uuid), "status": run.status}, status=202)

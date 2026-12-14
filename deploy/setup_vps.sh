@@ -58,6 +58,7 @@ DEBUG=false
 ALLOWED_HOSTS=$DOMAIN
 CSRF_TRUSTED_ORIGINS=https://$DOMAIN
 BEHIND_PROXY=true
+X_ACCEL_PREFIX=/protected-media/
 
 # public site: no self-serve signups; add users via /admin or createsuperuser
 ALLOW_SIGNUP=false
@@ -75,12 +76,10 @@ fi
 
 echo "==> [4/7] Database + static files"
 cd "$APP_DIR"
-sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py makemigrations -v 0 \
-    accounts connectors pipelines execution knowledge_base usage templates_library || true
+chown -R aiflow:aiflow "$APP_DIR"  # before the app user runs anything: it must read .env and create data/
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py migrate -v 0
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py collectstatic -v 0 --noinput
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py seed_templates >/dev/null || true
-chown -R aiflow:aiflow "$APP_DIR"
 
 if ! sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py shell -c \
     "from django.contrib.auth import get_user_model as g; import sys; sys.exit(0 if g().objects.filter(is_superuser=True).exists() else 1)"; then

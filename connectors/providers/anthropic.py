@@ -28,6 +28,9 @@ class AnthropicProvider(Provider):
     capabilities = {"chat", "vision"}
     chat_models = ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5", "claude-3-5-haiku-latest"]
 
+    def api_base(self, config):
+        return API_URL
+
     def _headers(self, secret):
         return {
             "x-api-key": secret,

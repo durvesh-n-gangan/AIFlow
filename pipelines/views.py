@@ -1,14 +1,15 @@
 import json
 
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
-from rest_framework import status, viewsets
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view, inline_serializer
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from blocks import registry as block_registry
-from connectors.models import Credential
-from core.dag import CycleError, topo_sort
+from config.api import ErrorSerializer, ValidationReportSerializer, int_query_param
 
 from . import services
 from .models import PipelineApiKey, Schedule, Variable, Workflow, WorkflowVersion
@@ -21,19 +22,34 @@ from .serializers import (
     WorkflowDetailSerializer,
     WorkflowListSerializer,
 )
+from .validation import validate_workflow  # noqa: F401 (re-exported)
+
+_WEBHOOK = inline_serializer("Webhook", {
+    "enabled": serializers.BooleanField(),
+    "token": serializers.CharField(allow_null=True),
+    "url": serializers.CharField(required=False, help_text="Absent when no webhook exists."),
+})
 
 
+@extend_schema(responses=OpenApiTypes.OBJECT)
 @api_view(["GET"])
 def blocks_spec(request):
     """Block palette + config schemas for the editor."""
     return Response(block_registry.all_specs())
 
 
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter("archived", str, enum=["1"], description="Include archived pipelines."),
+]))
 class WorkflowViewSet(viewsets.ModelViewSet):
+    queryset = Workflow.objects.none()  # model hint for the API schema; see get_queryset
+
     def get_queryset(self):
         qs = Workflow.objects.filter(user=self.request.user)
-        if self.action == "list" and self.request.query_params.get("archived") != "1":
-            qs = qs.filter(is_archived=False)
+        if self.action == "list":
+            if self.request.query_params.get("archived") != "1":
+                qs = qs.filter(is_archived=False)
+            qs = qs.annotate(node_total=Count("nodes"))
         return qs
 
     def get_serializer_class(self):
@@ -43,6 +59,7 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         serializer.save(user=self.request.user)
 
     # ---- graph save -------------------------------------------------------
+    @extend_schema(request=GraphSaveSerializer, responses=WorkflowDetailSerializer)
     @action(detail=True, methods=["put"])
     def graph(self, request, pk=None):
         workflow = self.get_object()
@@ -52,12 +69,21 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         return Response(WorkflowDetailSerializer(workflow).data)
 
     # ---- validation -------------------------------------------------------
+    @extend_schema(responses=ValidationReportSerializer)
     @action(detail=True, methods=["get"])
     def validate(self, request, pk=None):
         workflow = self.get_object()
         return Response(validate_workflow(workflow))
 
     # ---- run --------------------------------------------------------------
+    @extend_schema(
+        request=inline_serializer("RunRequest", {
+            "inputs": serializers.DictField(required=False),
+            "mode": serializers.ChoiceField(["manual", "test"], required=False),
+        }),
+        responses={201: inline_serializer("RunStarted", {
+            "run_id": serializers.IntegerField(), "status": serializers.CharField(),
+        }), 400: ErrorSerializer})
     @action(detail=True, methods=["post"])
     def run(self, request, pk=None):
         from execution.services import start_run
@@ -74,9 +100,11 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         if mode not in ("manual", "test"):
             mode = "manual"
         run = start_run(request.user, workflow, mode=mode, inputs=inputs, triggered_by="ui")
+        run.refresh_from_db(fields=["status"])  # eager mode has already finished it
         return Response({"run_id": run.id, "status": run.status}, status=status.HTTP_201_CREATED)
 
     # ---- duplicate / export / import --------------------------------------
+    @extend_schema(request=None, responses={201: WorkflowListSerializer})
     @action(detail=True, methods=["post"])
     def duplicate(self, request, pk=None):
         src = self.get_object()
@@ -84,14 +112,21 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         wf = services.import_workflow(request.user, payload, name=f"{src.name} (copy)")
         # duplicates keep credentials — restore configs verbatim
         services.replace_graph(wf, [n.as_dict() for n in src.nodes.all()], [e.as_dict() for e in src.edges.all()])
-        for v in src.variables.all():
+        for v in src.variables.filter(user=request.user):
             Variable.objects.create(user=request.user, workflow=wf, key=v.key, value=v.value, is_json=v.is_json)
         return Response(WorkflowListSerializer(wf).data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(responses=OpenApiTypes.OBJECT)
     @action(detail=True, methods=["get"])
     def export(self, request, pk=None):
         return Response(services.export_workflow(self.get_object()))
 
+    @extend_schema(
+        request=inline_serializer("WorkflowImport", {
+            "payload": serializers.DictField(help_text="An export, as an object or a JSON string."),
+            "name": serializers.CharField(required=False),
+        }),
+        responses={201: WorkflowListSerializer, 400: ErrorSerializer})
     @action(detail=False, methods=["post"], url_path="import")
     def import_(self, request):
         payload = request.data.get("payload")
@@ -107,11 +142,14 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         return Response(WorkflowListSerializer(wf).data, status=status.HTTP_201_CREATED)
 
     # ---- versions ----------------------------------------------------------
+    @extend_schema(responses=VersionSerializer(many=True))
     @action(detail=True, methods=["get"])
     def versions(self, request, pk=None):
         qs = self.get_object().versions.all()[:25]
         return Response(VersionSerializer(qs, many=True).data)
 
+    @extend_schema(request=None, responses=WorkflowDetailSerializer,
+                   parameters=[OpenApiParameter("number", int, "path")])
     @action(detail=True, methods=["post"], url_path="versions/(?P<number>[0-9]+)/restore")
     def restore_version(self, request, pk=None, number=None):
         workflow = self.get_object()
@@ -130,6 +168,14 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         return Response(WorkflowDetailSerializer(workflow).data)
 
     # ---- API deployment mode ----------------------------------------------
+    @extend_schema(methods=["GET"], responses=ApiKeySerializer(many=True))
+    @extend_schema(
+        methods=["POST"], request=inline_serializer("ApiKeyCreate", {"name": serializers.CharField(required=False)}),
+        responses={201: inline_serializer("ApiKeyCreated", {
+            "id": serializers.IntegerField(), "name": serializers.CharField(), "prefix": serializers.CharField(),
+            "created_at": serializers.DateTimeField(), "last_used": serializers.DateTimeField(allow_null=True),
+            "key": serializers.CharField(help_text="The full key. Shown only in this reply."),
+        })})
     @action(detail=True, methods=["get", "post"])
     def apikeys(self, request, pk=None):
         workflow = self.get_object()
@@ -146,12 +192,20 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         data["key"] = raw  # shown exactly once
         return Response(data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(responses={204: None}, parameters=[OpenApiParameter("key_id", int, "path")])
     @action(detail=True, methods=["delete"], url_path="apikeys/(?P<key_id>[0-9]+)")
     def delete_apikey(self, request, pk=None, key_id=None):
         self.get_object().api_keys.filter(id=key_id).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     # ---- webhook deployment mode -------------------------------------------
+    @extend_schema(methods=["GET"], responses=_WEBHOOK)
+    @extend_schema(
+        methods=["POST"], responses=_WEBHOOK, request=inline_serializer("WebhookUpdate", {
+            "enabled": serializers.BooleanField(required=False),
+            "rotate": serializers.BooleanField(required=False, help_text="Issue a new secret URL."),
+        }))
+    @extend_schema(methods=["DELETE"], responses={204: None})
     @action(detail=True, methods=["get", "post", "delete"])
     def webhook(self, request, pk=None):
         from .models import WebhookTrigger
@@ -176,6 +230,8 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         return Response({"enabled": hook.enabled, "token": hook.token, "url": f"/hooks/{hook.token}/"})
 
     # ---- schedules -----------------------------------------------------------
+    @extend_schema(methods=["GET"], responses=ScheduleSerializer(many=True))
+    @extend_schema(methods=["POST"], request=ScheduleSerializer, responses={201: ScheduleSerializer})
     @action(detail=True, methods=["get", "post"])
     def schedules(self, request, pk=None):
         workflow = self.get_object()
@@ -186,6 +242,9 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         ser.save(workflow=workflow)
         return Response(ser.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(parameters=[OpenApiParameter("sched_id", int, "path")])
+    @extend_schema(methods=["PUT"], request=ScheduleSerializer(partial=True), responses=ScheduleSerializer)
+    @extend_schema(methods=["DELETE"], responses={204: None})
     @action(detail=True, methods=["put", "delete"], url_path="schedules/(?P<sched_id>[0-9]+)")
     def schedule_detail(self, request, pk=None, sched_id=None):
         workflow = self.get_object()
@@ -199,77 +258,22 @@ class WorkflowViewSet(viewsets.ModelViewSet):
         return Response(ser.data)
 
 
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter("workflow", str, description="`global` for global variables only, or a pipeline id "
+                                                  "for that pipeline's variables plus the globals."),
+]))
 class VariableViewSet(viewsets.ModelViewSet):
+    queryset = Variable.objects.none()  # model hint for the API schema; see get_queryset
     serializer_class = VariableSerializer
 
     def get_queryset(self):
         qs = Variable.objects.filter(user=self.request.user)
-        wf = self.request.query_params.get("workflow")
-        if wf == "global":
-            qs = qs.filter(workflow__isnull=True)
-        elif wf:
+        if self.request.query_params.get("workflow") == "global":
+            return qs.filter(workflow__isnull=True)
+        wf = int_query_param(self.request, "workflow")
+        if wf is not None:
             qs = qs.filter(Q(workflow_id=wf) | Q(workflow__isnull=True))
         return qs
 
     def perform_create(self, serializer):
-        wf = serializer.validated_data.get("workflow")
-        if wf and wf.user_id != self.request.user.id:
-            from rest_framework.exceptions import PermissionDenied
-
-            raise PermissionDenied("Not your workflow.")
         serializer.save(user=self.request.user)
-
-
-def validate_workflow(workflow):
-    """Pre-run checks surfaced in the editor: unknown blocks, cycles, missing
-    credentials, dangling edges."""
-    errors, warnings = [], []
-    graph = workflow.graph()
-    nodes = {n["uid"]: n for n in graph["nodes"]}
-
-    if not nodes:
-        errors.append({"code": "empty", "message": "Workflow has no blocks."})
-        return {"errors": errors, "warnings": warnings}
-
-    for n in graph["nodes"]:
-        spec = block_registry.REGISTRY.get(n["type"])
-        if not spec:
-            errors.append(
-                {"code": "unknown_block", "node": n["uid"], "message": f"Unknown block type: {n['type']}"}
-            )
-            continue
-        for field in spec.spec()["config"]:
-            if field.get("type") != "credential":
-                continue
-            cred_id = (n.get("config") or {}).get(field["key"])
-            if field.get("required") and not cred_id:
-                errors.append(
-                    {
-                        "code": "missing_credential",
-                        "node": n["uid"],
-                        "message": f"{n.get('name') or spec.label}: select a credential for “{field['label']}”.",
-                    }
-                )
-            elif cred_id and not Credential.objects.filter(id=cred_id, user=workflow.user).exists():
-                errors.append(
-                    {
-                        "code": "missing_credential",
-                        "node": n["uid"],
-                        "message": f"{n.get('name') or spec.label}: credential no longer exists — pick another.",
-                    }
-                )
-
-    for e in graph["edges"]:
-        if e["source"] not in nodes or e["target"] not in nodes:
-            warnings.append({"code": "dangling_edge", "message": f"Edge {e['uid']} references a missing block."})
-
-    try:
-        topo_sort(list(nodes.keys()), graph["edges"])
-    except CycleError:
-        errors.append({"code": "cycle", "message": "Workflow contains a cycle — use the Loop block for iteration."})
-
-    has_output = any(n["type"] == "output" for n in graph["nodes"])
-    if not has_output:
-        warnings.append({"code": "no_output", "message": "No Output block: the run will finish with empty outputs."})
-
-    return {"errors": errors, "warnings": warnings}

@@ -10,9 +10,6 @@ RUN pip install --no-cache-dir -r requirements.txt gunicorn whitenoise
 
 COPY . .
 
-# bake static files into the image (dummy secret — runtime uses the real .env)
-RUN SECRET_KEY=build-only python manage.py collectstatic --noinput -v 0
-
 # pipeline data, SQLite DBs, uploads, vectors — mount this
 VOLUME /opt/aiflow/data
 

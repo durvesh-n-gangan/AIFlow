@@ -27,6 +27,7 @@ class RagSearchBlock(Block):
             kb_id, str(query),
             int(ctx.config.get("top_k") or 4),
             float(ctx.config.get("min_score") or 0.0),
+            node_uid=ctx.node_uid,
         )
         if not hits:
             ctx.log("No matching chunks.")

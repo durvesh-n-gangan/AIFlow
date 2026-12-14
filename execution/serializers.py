@@ -15,7 +15,7 @@ class RunStepSerializer(serializers.ModelSerializer):
 
 
 class RunListSerializer(serializers.ModelSerializer):
-    workflow = serializers.PrimaryKeyRelatedField(read_only=True)
+    workflow = serializers.PrimaryKeyRelatedField(read_only=True, allow_null=True)
     duration = serializers.SerializerMethodField()
 
     class Meta:
@@ -27,13 +27,13 @@ class RunListSerializer(serializers.ModelSerializer):
             "created_at", "started_at", "finished_at",
         ]
 
-    def get_duration(self, obj):
+    def get_duration(self, obj) -> float | None:
         return obj.duration()
 
 
 class RunDetailSerializer(RunListSerializer):
     steps = RunStepSerializer(many=True, read_only=True)
-    parent_run = serializers.PrimaryKeyRelatedField(read_only=True)
+    parent_run = serializers.PrimaryKeyRelatedField(read_only=True, allow_null=True)
 
     class Meta(RunListSerializer.Meta):
         fields = RunListSerializer.Meta.fields + [

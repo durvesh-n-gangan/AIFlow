@@ -17,6 +17,7 @@ class Workflow(models.Model):
 
     class Meta:
         ordering = ["-updated_at"]
+        indexes = [models.Index(fields=["user", "is_archived", "-updated_at"], name="wf_user_archived_idx")]
 
     def __str__(self):
         return self.name
@@ -88,8 +89,13 @@ class Variable(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        unique_together = [("user", "workflow", "key")]
         ordering = ["key"]
+        constraints = [
+            models.UniqueConstraint(fields=["user", "workflow", "key"], name="uniq_workflow_variable_key"),
+            # NULLs are distinct in a plain unique index, so globals need their own (D9)
+            models.UniqueConstraint(fields=["user", "key"], condition=models.Q(workflow__isnull=True),
+                                    name="uniq_global_variable_key"),
+        ]
 
     def parsed(self):
         if self.is_json:

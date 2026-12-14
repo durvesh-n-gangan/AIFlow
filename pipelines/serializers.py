@@ -6,12 +6,16 @@ from .models import PipelineApiKey, Schedule, Variable, Workflow, WorkflowVersio
 
 
 class WorkflowListSerializer(serializers.ModelSerializer):
-    node_count = serializers.IntegerField(source="nodes.count", read_only=True)
+    node_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Workflow
         fields = ["id", "uuid", "name", "description", "is_archived", "node_count", "created_at", "updated_at"]
         read_only_fields = ["uuid", "created_at", "updated_at"]
+
+    def get_node_count(self, obj) -> int:
+        n = getattr(obj, "node_total", None)  # annotated by the list queryset
+        return n if n is not None else obj.nodes.count()
 
 
 class WorkflowDetailSerializer(serializers.ModelSerializer):
@@ -22,7 +26,7 @@ class WorkflowDetailSerializer(serializers.ModelSerializer):
         fields = ["id", "uuid", "name", "description", "is_archived", "graph", "created_at", "updated_at"]
         read_only_fields = ["uuid", "created_at", "updated_at"]
 
-    def get_graph(self, obj):
+    def get_graph(self, obj) -> dict:
         return obj.graph()
 
 
@@ -68,11 +72,30 @@ class VariableSerializer(serializers.ModelSerializer):
         fields = ["id", "workflow", "key", "value", "is_json", "updated_at"]
         read_only_fields = ["updated_at"]
 
+    def validate_workflow(self, wf):
+        request = self.context.get("request")
+        if wf is not None and request is not None and wf.user_id != request.user.id:
+            raise serializers.ValidationError("Not your workflow.")
+        return wf
+
     def validate_key(self, v):
         v = v.strip()
         if not v or not v.replace("_", "").replace("-", "").isalnum():
             raise serializers.ValidationError("Keys may contain letters, digits, '_' and '-'.")
         return v
+
+    def validate(self, attrs):
+        # `user` is not a serializer field, so DRF can't derive the unique check,
+        # and NULL workflows need the conditional constraint anyway (D9).
+        workflow = attrs["workflow"] if "workflow" in attrs else getattr(self.instance, "workflow", None)
+        key = attrs.get("key", getattr(self.instance, "key", None))
+        clash = Variable.objects.filter(user=self.context["request"].user, workflow=workflow, key=key)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            scope = "this pipeline" if workflow else "global variables"
+            raise serializers.ValidationError({"key": f"A variable named '{key}' already exists in {scope}."})
+        return attrs
 
 
 class VersionSerializer(serializers.ModelSerializer):

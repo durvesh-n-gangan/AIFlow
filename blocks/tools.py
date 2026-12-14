@@ -6,9 +6,6 @@ the wrapper substitutes them into the URL/body and returns the response text.
 """
 import json
 
-import requests
-from django.conf import settings
-
 from core.safe_eval import UnsafeExpression, safe_eval
 
 from .context import BlockError
@@ -16,10 +13,7 @@ from .context import BlockError
 
 def tool_http_get(ctx, args):
     url = str(args.get("url") or "").strip()
-    if not url.startswith(("http://", "https://")):
-        raise BlockError("http_get: url must start with http(s)://")
-    resp = requests.get(url, timeout=settings.AIFLOW["HTTP_BLOCK_TIMEOUT"],
-                        headers={"User-Agent": "aiflow-agent/1.0"})
+    resp = ctx.http("GET", url, label="http_get", headers={"User-Agent": "aiflow-agent/1.0"})
     text = resp.text[:8000]
     return f"HTTP {resp.status_code}\n{text}"
 
@@ -39,7 +33,7 @@ def tool_kb_search(ctx, args):
     if not kb_id:
         return "No knowledge base configured."
     query = str(args.get("query") or "")
-    hits = ctx.services.kb_search(kb_id, query, int(args.get("top_k") or 4), 0.0)
+    hits = ctx.services.kb_search(kb_id, query, int(args.get("top_k") or 4), 0.0, node_uid=ctx.node_uid)
     if not hits:
         return "No results."
     return "\n---\n".join(f"[{h['score']:.2f}] {h['text']}" for h in hits)
@@ -82,33 +76,25 @@ def run_custom_tool(ctx, tool_def, args):
     for key, value in (args or {}).items():
         url = url.replace("{" + key + "}", str(value))
     headers = {str(k): str(v) for k, v in (tool_def.get("headers") or {}).items()}
-    params = {}
-    cred_id = tool_def.get("credential")
-    if cred_id:
-        provider, secret, config = ctx.services.get_credential(cred_id)
-        if hasattr(provider, "apply_auth"):
-            provider.apply_auth(secret, config, headers, params)
-        else:
-            headers.setdefault("Authorization", f"Bearer {secret}")
     body = None
     if method in ("POST", "PUT", "PATCH"):
         template = tool_def.get("body_template") or "{}"
         rendered = template
         for key, value in (args or {}).items():
-            rendered = rendered.replace("{" + key + "}", json.dumps(value)[1:-1] if isinstance(value, str) else json.dumps(value))
+            encoded = json.dumps(value)[1:-1] if isinstance(value, str) else json.dumps(value)
+            rendered = rendered.replace("{" + key + "}", encoded)
         try:
             body = json.loads(rendered)
         except json.JSONDecodeError:
             body = rendered
     try:
-        resp = requests.request(
-            method, url, headers=headers, params=params,
+        resp = ctx.http(
+            method, url, credential_id=tool_def.get("credential"), headers=headers, label="Tool request",
             json=body if isinstance(body, (dict, list)) else None,
             data=body if isinstance(body, str) else None,
-            timeout=settings.AIFLOW["HTTP_BLOCK_TIMEOUT"],
         )
-    except requests.RequestException as exc:
-        return f"Tool request failed: {exc}"
+    except BlockError as exc:
+        return str(exc)  # the agent reads this and can try something else
     return f"HTTP {resp.status_code}\n{resp.text[:8000]}"
 
 

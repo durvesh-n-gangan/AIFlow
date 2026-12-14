@@ -18,11 +18,28 @@ _ALLOWED_FUNCS = {
     "endswith": lambda a, b: str(a).endswith(str(b)),
 }
 
+MAX_EXPONENT = 100          # |b| in a ** b
+MAX_SEQUENCE_LEN = 100_000  # len("ab" * n) / len([0] * n)
+
+
+def _pow(a, b):
+    if isinstance(b, (int, float)) and abs(b) > MAX_EXPONENT:
+        raise UnsafeExpression(f"exponent larger than {MAX_EXPONENT} not allowed")
+    return a ** b
+
+
+def _mul(a, b):
+    for seq, n in ((a, b), (b, a)):
+        if isinstance(seq, (str, list, tuple)) and isinstance(n, int) and len(seq) * n > MAX_SEQUENCE_LEN:
+            raise UnsafeExpression(f"result longer than {MAX_SEQUENCE_LEN} not allowed")
+    return a * b
+
+
 _BIN_OPS = {
     ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
-    ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b,
+    ast.Mult: _mul, ast.Div: lambda a, b: a / b,
     ast.FloorDiv: lambda a, b: a // b, ast.Mod: lambda a, b: a % b,
-    ast.Pow: lambda a, b: a ** b,
+    ast.Pow: _pow,
 }
 
 _CMP_OPS = {

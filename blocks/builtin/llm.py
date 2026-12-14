@@ -1,9 +1,8 @@
 import base64
 import json
-import uuid
 
 from ..base import Block, cfg, inp, outp, register
-from ..context import BlockError
+from ..context import BlockError, PauseExecution
 
 
 def _strip_fences(text):
@@ -31,16 +30,16 @@ def parse_json_loose(text):
     return None
 
 
-def _image_to_part(value):
-    """Accepts a file dict ({path,name,mime}) or raw b64 string -> vision part."""
-    if isinstance(value, dict) and value.get("path"):
-        from django.conf import settings
-
-        path = value["path"]
-        full = path if path.startswith("/") else str(settings.MEDIA_ROOT / path)
-        with open(full, "rb") as fh:
-            data = base64.b64encode(fh.read()).decode()
-        return {"type": "image", "media_type": value.get("mime") or "image/png", "data": data}
+def _image_to_part(ctx, value):
+    """Accepts an uploaded/generated file value or a raw b64 string -> vision part."""
+    if isinstance(value, dict):
+        path, name, mime = ctx.open_file(value)
+        try:
+            with open(path, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode()
+        except OSError:
+            raise BlockError(f"Could not read “{name}”.")
+        return {"type": "image", "media_type": mime, "data": data}
     if isinstance(value, str) and len(value) > 100:
         return {"type": "image", "media_type": "image/png", "data": value}
     raise BlockError("Image input must be a file or base64 string.")
@@ -89,7 +88,7 @@ class LLMBlock(Block):
         content = prompt
         image = ctx.inputs.get("image")
         if image:
-            content = [{"type": "text", "text": prompt}, _image_to_part(image)]
+            content = [{"type": "text", "text": prompt}, _image_to_part(ctx, image)]
 
         messages = []
         system = ctx.conf("system")
@@ -175,6 +174,8 @@ class ModelCompareBlock(Block):
                     "text": res.get("text") or "",
                     "usage": res.get("usage") or {},
                 })
+            except PauseExecution:
+                raise  # budget gate: pause the run instead of recording an "error"
             except Exception as exc:  # keep comparing the rest
                 ctx.log(f"{label}: {exc}")
                 results.append({"label": label, "error": str(exc)})
@@ -207,15 +208,7 @@ class ImageGenerateBlock(Block):
         b64 = result.get("b64")
         if not b64:
             return {"image": None, "url": result.get("url")}
-        from django.conf import settings
-
-        rel = f"generated/{uuid.uuid4().hex}.png"
-        full = settings.MEDIA_ROOT / rel
-        full.parent.mkdir(parents=True, exist_ok=True)
-        with open(full, "wb") as fh:
-            fh.write(base64.b64decode(b64))
-        file_value = {"path": rel, "name": rel.split("/")[-1], "mime": "image/png",
-                      "url": settings.MEDIA_URL + rel}
+        file_value = ctx.services.save_file("generated.png", "image/png", base64.b64decode(b64))
         return {"image": file_value, "url": file_value["url"]}
 
 

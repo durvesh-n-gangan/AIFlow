@@ -523,6 +523,7 @@
     document.getElementById("btn-deploy").addEventListener("click", openDeploy);
     document.getElementById("btn-versions").addEventListener("click", openVersions);
     document.getElementById("btn-export").addEventListener("click", doExport);
+    document.querySelectorAll(".edit-topbar button").forEach(function (b) { b.disabled = false; });
 
     window.addEventListener("keydown", function (e) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -764,6 +765,8 @@
       pane.appendChild(codebox(
         "# discover the input schema\n" +
         "curl -H 'X-API-Key: pk_…' " + base + "\n\n" +
+        "# OpenAPI document for client generators\n" +
+        "curl -H 'X-API-Key: pk_…' " + base + "openapi.json\n\n" +
         "# run and wait for the result\n" +
         "curl -X POST '" + base + "?sync=1' \\\n" +
         "  -H 'X-API-Key: pk_…' -H 'Content-Type: application/json' \\\n" +

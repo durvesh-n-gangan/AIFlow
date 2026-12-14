@@ -7,7 +7,11 @@ and the task layer swappable.
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from django.conf import settings as django_settings
+
+from config import outbound
 from core import templating
+from core.redact import redact
 
 
 class BlockError(Exception):
@@ -32,13 +36,16 @@ class Services:
     llm_call: Callable          # (credential_id, model, messages, params) -> {text, usage, provider, model}
     embed: Callable             # (credential_id, model, texts) -> {vectors, usage, provider, model}
     generate_image: Callable    # (credential_id, model, prompt, params) -> {b64 | url, usage?, provider, model}
-    kb_search: Callable         # (kb_id, query, top_k, min_score) -> [{text, score, document, index}]
+    kb_search: Callable         # (kb_id, query, top_k, min_score, node_uid="") -> [{text, score, document, index}]
     get_credential: Callable    # (credential_id) -> (provider_instance, secret, config) — HTTP block auth only
     record_usage: Callable      # (provider, model, usage, node_uid, credential_id) -> cost or None
     check_budget: Callable      # (run) -> None | raises PauseExecution("budget")
     run_subworkflow: Callable   # (workflow_id, inputs, depth) -> {outputs}
     send_email: Callable        # (to, subject, body) -> None
     memory: Callable = None     # (action, key, value, max_items) -> list
+    redact: Callable = str      # (text) -> text without the secrets this run has used
+    open_file: Callable = None  # (file_id) -> (path, name, mime); only files of the run's user
+    save_file: Callable = None  # (name, mime, bytes) -> file value
     user_settings: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -126,6 +133,35 @@ class Ctx:
         )
         if cost:
             self.cost += cost
+
+    # ---- outbound HTTP --------------------------------------------------------
+    def http(self, method, url, *, credential_id=None, headers=None, params=None, label="Request", **kwargs):
+        """The way blocks reach the web: private networks are off limits, and a
+        credential only goes to the hosts it allows, whoever supplied the URL."""
+        if not url.lower().startswith(("http://", "https://")):
+            raise BlockError(f"{label} failed: the URL must start with http:// or https://")
+        headers, params, secret, hosts = dict(headers or {}), dict(params or {}), None, None
+        if credential_id:
+            provider, secret, config = self.services.get_credential(credential_id)
+            hosts = provider.auth_hosts(config)
+            if hasattr(provider, "apply_auth"):
+                provider.apply_auth(secret, config, headers, params)
+            else:
+                headers.setdefault("Authorization", f"Bearer {secret}")
+        try:
+            return outbound.request(method, url, headers=headers, params=params, allowed_hosts=hosts,
+                                    timeout=django_settings.AIFLOW["HTTP_BLOCK_TIMEOUT"], **kwargs)
+        except outbound.RequestException as exc:  # its text can hold the full URL, query secret included
+            raise BlockError(redact(f"{label} failed: {exc}", [secret]))
+
+    # ---- files ----------------------------------------------------------------
+    def open_file(self, value):
+        """Resolve a file value to ``(path, name, mime)``. Only its id counts: the
+        rest of the dict may come from a webhook caller."""
+        file_id = value.get("id") if isinstance(value, dict) else None
+        if not file_id:
+            raise BlockError(f"“{self.node_name}” needs an uploaded file (the object the upload returns).")
+        return self.services.open_file(file_id)
 
     # ---- misc -----------------------------------------------------------------
     def log(self, message):
