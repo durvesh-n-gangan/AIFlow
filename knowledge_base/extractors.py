@@ -53,9 +53,9 @@ def _docx(path):
 
 
 def fetch_url(url: str) -> str:
-    import requests
+    from config import outbound
 
-    resp = requests.get(url, timeout=30, headers={"User-Agent": "aiflow/1.0"})
+    resp = outbound.request("GET", url, timeout=30, headers={"User-Agent": "aiflow/1.0"})
     resp.raise_for_status()
     ctype = resp.headers.get("content-type", "")
     if "html" in ctype or resp.text[:200].lstrip().startswith("<"):

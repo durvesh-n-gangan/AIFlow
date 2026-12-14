@@ -1,5 +1,6 @@
 """Step 3: block contracts with a recording fake Services (no engine, no DB)."""
 import json
+from types import SimpleNamespace
 
 import pytest
 import responses
@@ -41,7 +42,7 @@ class Fake:
         return self.hits
 
     def get_credential(self, cred_id):
-        return object(), "sk-secret", {}
+        return SimpleNamespace(auth_hosts=lambda config: ["api.example.test"]), "sk-secret", {}
 
     def check_budget(self, run):
         if self.budget_pause:

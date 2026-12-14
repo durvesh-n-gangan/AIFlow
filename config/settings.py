@@ -237,6 +237,9 @@ AIFLOW = {
     # Code block would let any visitor run Python on the server (see README).
     "ALLOW_SIGNUP": env_bool("ALLOW_SIGNUP", DEBUG),
     "ENABLE_CODE_BLOCK": env_bool("ENABLE_CODE_BLOCK", DEBUG),
+    # Whether blocks, agent tools, KB ingest and provider base URLs may reach
+    # private addresses (localhost, LAN), e.g. a local Ollama. ON only in DEBUG.
+    "ALLOW_PRIVATE_NETWORK": env_bool("ALLOW_PRIVATE_NETWORK", DEBUG),
     "MAX_SUBWORKFLOW_DEPTH": int(env("MAX_SUBWORKFLOW_DEPTH", "5")),
     "MAX_AGENT_ITERATIONS": int(env("MAX_AGENT_ITERATIONS", "12")),
     "SYNC_RUN_TIMEOUT": int(env("SYNC_RUN_TIMEOUT", "120")),  # seconds, API mode ?sync=1

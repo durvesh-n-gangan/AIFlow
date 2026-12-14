@@ -7,7 +7,11 @@ and the task layer swappable.
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from django.conf import settings as django_settings
+
+from config import outbound
 from core import templating
+from core.redact import redact
 
 
 class BlockError(Exception):
@@ -126,6 +130,26 @@ class Ctx:
         )
         if cost:
             self.cost += cost
+
+    # ---- outbound HTTP --------------------------------------------------------
+    def http(self, method, url, *, credential_id=None, headers=None, params=None, label="Request", **kwargs):
+        """The way blocks reach the web: private networks are off limits, and a
+        credential only goes to the hosts it allows, whoever supplied the URL."""
+        if not url.lower().startswith(("http://", "https://")):
+            raise BlockError(f"{label} failed: the URL must start with http:// or https://")
+        headers, params, secret, hosts = dict(headers or {}), dict(params or {}), None, None
+        if credential_id:
+            provider, secret, config = self.services.get_credential(credential_id)
+            hosts = provider.auth_hosts(config)
+            if hasattr(provider, "apply_auth"):
+                provider.apply_auth(secret, config, headers, params)
+            else:
+                headers.setdefault("Authorization", f"Bearer {secret}")
+        try:
+            return outbound.request(method, url, headers=headers, params=params, allowed_hosts=hosts,
+                                    timeout=django_settings.AIFLOW["HTTP_BLOCK_TIMEOUT"], **kwargs)
+        except outbound.RequestException as exc:  # its text can hold the full URL, query secret included
+            raise BlockError(redact(f"{label} failed: {exc}", [secret]))
 
     # ---- misc -----------------------------------------------------------------
     def log(self, message):

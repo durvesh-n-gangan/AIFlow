@@ -72,6 +72,27 @@ def _no_hostname_lookup(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fake_resolver(monkeypatch):
+    """No real DNS in tests: every name is public unless the test maps it.
+    Numeric hosts still go through the system's own parsing."""
+    import socket
+
+    from core import netguard
+
+    names = {"localhost": ["127.0.0.1"]}
+
+    def resolve(host, port):
+        try:
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+            return [info[4][0] for info in found]
+        except socket.gaierror:
+            return names.get(host, ["93.184.215.14"])
+
+    monkeypatch.setattr(netguard, "resolve", resolve)
+    return names
+
+
+@pytest.fixture(autouse=True)
 def _fresh_vector_cache():
     from knowledge_base import vector_store
 

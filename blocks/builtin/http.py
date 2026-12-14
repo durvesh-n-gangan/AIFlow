@@ -1,8 +1,5 @@
 import json
 
-import requests
-from django.conf import settings
-
 from ..base import Block, cfg, inp, outp, register
 from ..context import BlockError
 
@@ -30,25 +27,16 @@ class HttpRequestBlock(Block):
         cfg("body", "textarea", "Body content", rows=5,
             help="JSON or raw text; {{references}} are interpolated. A wired-in body overrides this."),
         cfg("credential", "credential", "Credential", required=False, capability="http",
-            help="“Custom API” credentials apply their configured auth; other credentials are sent as Bearer."),
+            help="Sent only to the credential's allowed hosts. “Custom API” credentials apply their "
+                 "configured auth; others are sent as Bearer."),
         cfg("fail_on_error", "checkbox", "Fail on non-2xx", default=False),
     ]
 
     def run(self, ctx):
-        url = (ctx.inputs.get("url") or ctx.conf("url") or "").strip()
-        if not url.startswith(("http://", "https://")):
-            raise BlockError("URL must start with http:// or https://")
+        url = str(ctx.inputs.get("url") or ctx.conf("url") or "").strip()
         method = (ctx.config.get("method") or "GET").upper()
         headers = {str(k): ctx.render(str(v)) for k, v in (ctx.config.get("headers") or {}).items()}
         params = {str(k): ctx.render(str(v)) for k, v in (ctx.config.get("params") or {}).items()}
-
-        cred_id = ctx.config.get("credential")
-        if cred_id:
-            provider, secret, config = ctx.services.get_credential(cred_id)
-            if hasattr(provider, "apply_auth"):
-                provider.apply_auth(secret, config, headers, params)
-            else:
-                headers.setdefault("Authorization", f"Bearer {secret}")
 
         body_type = ctx.config.get("body_type") or "none"
         json_body, data_body = None, None
@@ -68,14 +56,8 @@ class HttpRequestBlock(Block):
             else:
                 data_body = raw
 
-        try:
-            resp = requests.request(
-                method, url, headers=headers, params=params,
-                json=json_body, data=data_body,
-                timeout=settings.AIFLOW["HTTP_BLOCK_TIMEOUT"],
-            )
-        except requests.RequestException as exc:
-            raise BlockError(f"Request failed: {exc}")
+        resp = ctx.http(method, url, credential_id=ctx.config.get("credential"), headers=headers, params=params,
+                        json=json_body, data=data_body)
 
         if ctx.config.get("fail_on_error") and not (200 <= resp.status_code < 300):
             raise BlockError(f"HTTP {resp.status_code}: {resp.text[:500]}")

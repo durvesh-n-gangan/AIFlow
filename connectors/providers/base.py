@@ -1,8 +1,9 @@
 """Connector plugin base. New providers = one self-contained module that
 subclasses Provider and registers itself in connectors/registry.py."""
 import json
+from urllib.parse import urlsplit
 
-import requests
+from config import outbound
 
 
 class ProviderError(Exception):
@@ -38,6 +39,18 @@ class Provider:
     image_models = []
     timeout = 90
 
+    def api_base(self, config):
+        """Base URL of this provider's API; "" when there isn't a single one."""
+        return ""
+
+    def auth_hosts(self, config):
+        """Hosts that may receive this credential from HTTP blocks and agent tools:
+        the user's list, else the provider's own API host. Empty means none."""
+        if config.get("allowed_hosts"):
+            return list(config["allowed_hosts"])
+        host = urlsplit(self.api_base(config)).hostname
+        return [host] if host else []
+
     # --- interface -----------------------------------------------------
     def chat(self, secret, config, model, messages, params):
         """messages: [{"role": "system|user|assistant", "content": str | [parts]}]
@@ -60,10 +73,13 @@ class Provider:
     # --- helpers --------------------------------------------------------
     def _request(self, method, url, *, headers=None, json_body=None, params=None):
         try:
-            resp = requests.request(
-                method, url, headers=headers, json=json_body, params=params, timeout=self.timeout
+            resp = outbound.request(
+                method, url, headers=headers, json=json_body, params=params, timeout=self.timeout,
+                allowed_hosts=[urlsplit(url).hostname],  # a redirect must not carry the key elsewhere
             )
-        except requests.RequestException as exc:
+        except outbound.BlockedRequest as exc:
+            raise ProviderError(f"{self.label}: {exc}") from exc
+        except (outbound.RequestException, ValueError) as exc:  # ValueError: malformed base_url
             raise ProviderError(f"{self.label}: network error — {exc.__class__.__name__}") from exc
         if resp.status_code >= 400:
             raise ProviderError(f"{self.label} API error ({resp.status_code}): {_excerpt(resp)}",

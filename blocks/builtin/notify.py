@@ -1,8 +1,5 @@
 import json
 
-import requests
-from django.conf import settings
-
 from ..base import Block, cfg, inp, outp, register
 from ..context import BlockError
 
@@ -38,15 +35,9 @@ class NotifyBlock(Block):
         sent = False
         if channel == "webhook":
             url = (ctx.conf("webhook_url") or "").strip()
-            if not url.startswith(("http://", "https://")):
-                raise BlockError("Webhook URL must start with http(s)://")
-            try:
-                resp = requests.post(url, json={"text": message[:4000]},
-                                     timeout=settings.AIFLOW["HTTP_BLOCK_TIMEOUT"])
-                sent = 200 <= resp.status_code < 300
-                ctx.log(f"Webhook → HTTP {resp.status_code}")
-            except requests.RequestException as exc:
-                raise BlockError(f"Webhook failed: {exc}")
+            resp = ctx.http("POST", url, label="Webhook", json={"text": message[:4000]})
+            sent = 200 <= resp.status_code < 300
+            ctx.log(f"Webhook → HTTP {resp.status_code}")
         else:
             to = (ctx.conf("to") or ctx.services.user_settings.get("notify_email") or "").strip()
             if not to:

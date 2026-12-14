@@ -21,6 +21,7 @@ env = [
     "CREDENTIAL_ENCRYPTION_KEY=test-only-encryption-key",
     "ALLOW_SIGNUP=true",
     "ENABLE_CODE_BLOCK=true",
+    "ALLOW_PRIVATE_NETWORK=false",
     "EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend",
 ]
 
