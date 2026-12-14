@@ -59,3 +59,43 @@ jobs:
         env:
           AIFLOW_TEST_DATABASE_URL: postgres://aiflow:aiflow@localhost:5432/aiflow
         run: python -m pytest -q
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: playwright install --with-deps chromium
+      - name: Browser journeys (web server + worker, DEBUG=false)
+        run: python -m pytest -q -m e2e --tracing=retain-on-failure
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build next to files that must stay out of the image
+        run: |
+          echo "SECRET_KEY=must-not-be-in-the-image" > .env
+          mkdir -p data && touch data/db.sqlite3
+          docker build -t aiflow .
+          docker run --rm --entrypoint sh aiflow -c 'test ! -e .env && test ! -e data/db.sqlite3 && test ! -e .git'
+      - name: Start it and fetch a page and a static file
+        run: |
+          docker run -d --name aiflow -p 8000:8000 -e DEBUG=false -e TASKS_EAGER=false -e ALLOWED_HOSTS=localhost \
+            -e SECRET_KEY=ci-only-0123456789abcdefghijklmnopqrstuvwxyz0123456789 \
+            -e CREDENTIAL_ENCRYPTION_KEY=ci-only-encryption-key aiflow
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8000/healthz
+          curl -fsS -o /dev/null http://localhost:8000/login/
+          curl -fsS -o /dev/null http://localhost:8000/static/css/app.css
+      - if: failure()
+        run: docker logs aiflow
