@@ -43,6 +43,7 @@ class Services:
     run_subworkflow: Callable   # (workflow_id, inputs, depth) -> {outputs}
     send_email: Callable        # (to, subject, body) -> None
     memory: Callable = None     # (action, key, value, max_items) -> list
+    redact: Callable = str      # (text) -> text without the secrets this run has used
     open_file: Callable = None  # (file_id) -> (path, name, mime); only files of the run's user
     save_file: Callable = None  # (name, mime, bytes) -> file value
     user_settings: Dict[str, Any] = field(default_factory=dict)

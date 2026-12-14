@@ -28,6 +28,7 @@ from blocks.context import BlockError, Ctx, PauseExecution, Services
 from connectors.models import Credential
 from connectors.registry import ProviderError, get_provider
 from core.dag import CycleError, topo_sort, upstream_map
+from core.redact import redact
 
 log = logging.getLogger("aiflow.engine")
 
@@ -67,10 +68,13 @@ def build_services(run, user, depth=0):
     from .files import open_run_file, save_run_file
     from .models import MemoryStore
 
+    secrets_used = set()
+
     def _credential(credential_id):
         cred = Credential.objects.filter(id=credential_id, user=user).first()
         if not cred:
             raise BlockError("Credential not found — it may have been deleted. Pick another in the block config.")
+        secrets_used.add(cred.secret)
         return cred
 
     def llm_call(credential_id, model, messages, params):
@@ -223,6 +227,7 @@ def build_services(run, user, depth=0):
         record_usage=record_usage, check_budget=check_budget,
         run_subworkflow=run_subworkflow, send_email=send_email,
         memory=memory, user_settings=user_settings,
+        redact=lambda text: redact(text, secrets_used),
         open_file=lambda file_id: open_run_file(user, file_id),
         save_file=lambda name, mime, data: save_run_file(user, name, mime, data, run=run),
     )
@@ -252,7 +257,7 @@ def _execute(run, depth=0):
         try:
             from .models import RunStep
 
-            tb = traceback.format_exc()[-4000:]
+            tb = redact(traceback.format_exc())[-4000:]
             for step in RunStep.objects.filter(run=run, status="running"):
                 step.status = "failed"
                 step.error = "Internal error."
@@ -410,21 +415,22 @@ def _execute_inner(run, depth=0):
                 _absorb(step, ctx)
                 failure = exc
                 if not isinstance(exc, BlockError):
-                    step.logs = ((step.logs + "\n") if step.logs else "") + traceback.format_exc()[-2000:]
+                    step.logs = ((step.logs + "\n") if step.logs else "") + \
+                        services.redact(traceback.format_exc())[-2000:]
             if failure is None:
                 break
             if attempt <= retries:
-                step.error = f"Attempt {attempt} failed: {failure}"
+                step.error = services.redact(f"Attempt {attempt} failed: {failure}")
                 step.save()
                 time.sleep(min(delay, 60))
 
         if failure is not None:
             step.status = "failed"
-            step.error = str(failure)[:4000]
+            step.error = services.redact(failure)[:4000]
             step.finished_at = timezone.now()
             step.save()
             _aggregate(run)
-            reason = (str(failure) if isinstance(failure, BlockError)
+            reason = (step.error if isinstance(failure, BlockError)
                       else f"unexpected {failure.__class__.__name__} — see the step log")
             run.outputs = _truncate(_jsonable(outputs), limit)
             _finish(run, "failed", error=f"{step.name}: {reason}")
@@ -458,7 +464,7 @@ def _execute_inner(run, depth=0):
 def _absorb(step, ctx):
     """Fold one attempt's Ctx logs/usage into the step record."""
     if ctx.logs:
-        text = "\n".join(ctx.logs)
+        text = ctx.services.redact("\n".join(ctx.logs))
         step.logs = ((step.logs + "\n") if step.logs else "") + text
         step.logs = step.logs[-20000:]
         ctx.logs = []

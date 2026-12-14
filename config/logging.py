@@ -7,6 +7,8 @@ import json
 import logging
 from contextvars import ContextVar
 
+from core.redact import redact
+
 request_id_var: ContextVar[str] = ContextVar("request_id", default="")
 
 _STANDARD = set(vars(logging.LogRecord("x", 0, "x", 0, "", (), None))) | {"message", "asctime"}
@@ -28,4 +30,4 @@ class JsonFormatter(logging.Formatter):
                 payload[key] = value
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
-        return json.dumps(payload, default=str)
+        return redact(json.dumps(payload, default=str))

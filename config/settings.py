@@ -51,6 +51,12 @@ if env_bool("BEHIND_PROXY", False):
 SESSION_COOKIE_SECURE = env_bool("COOKIES_SECURE", not env_bool("DEBUG", True))
 CSRF_COOKIE_SECURE = env_bool("COOKIES_SECURE", not env_bool("DEBUG", True))
 SECURE_SSL_REDIRECT = env_bool("SSL_REDIRECT", False)  # nginx/certbot does this
+# Browsers that saw the site over HTTPS refuse plain HTTP for this long (30 days).
+SECURE_HSTS_SECONDS = int(env("HSTS_SECONDS", "2592000" if SESSION_COOKIE_SECURE else "0"))
+SILENCED_SYSTEM_CHECKS = [
+    "security.W008",  # SSL redirect: the proxy does it
+    "security.W005", "security.W021",  # HSTS for subdomains/preload: reaches beyond this site, the owner's call
+]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -76,6 +82,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "config.middleware.RequestIdMiddleware",
+    "config.middleware.ContentSecurityPolicyMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",

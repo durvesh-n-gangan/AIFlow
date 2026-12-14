@@ -11,7 +11,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 (function () {
   const AF = window.AF, el = AF.el;
   const WF_ID = "{{ wf.id }}";

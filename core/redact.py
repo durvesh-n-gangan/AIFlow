@@ -6,12 +6,14 @@ from urllib.parse import quote, quote_plus
 MASK = "[redacted]"
 
 _PATTERNS = [
-    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), rf"\1 {MASK}"),
+    (re.compile(r"\b([Bb]earer|[Bb]asic)\s+(?=\S*[0-9A-Z])[A-Za-z0-9._~+/=-]{8,}"), rf"\1 {MASK}"),
     (re.compile(r"\b(?:sk|pk|rk|gsk|hf|xox[a-z]|gh[a-z])[-_][A-Za-z0-9_-]{12,}"), MASK),
     (re.compile(r"\bAIza[A-Za-z0-9_-]{20,}"), MASK),
     (re.compile(r"([?&](?:[a-z0-9_.-]*(?:key|token|secret|password|signature)|sig|auth)=)[^&\s\"'<>]+", re.I),
      rf"\1{MASK}"),
-    (re.compile(r"(://[^/\s:@]*:)[^/\s@]+@"), rf"\1{MASK}@"),
+    (re.compile(r"(://[^/\s:@\"']*:)[^/\s@\"']+@"), rf"\1{MASK}@"),
+    # webhook URLs are passwords: ours (/hooks/…), Slack's (/services/…), Discord's (/webhooks/…)
+    (re.compile(r"(/(?:hooks|webhooks|services/T\w+)/)[^\s\"'?]+"), rf"\1{MASK}"),
 ]
 
 

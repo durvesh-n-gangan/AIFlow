@@ -89,6 +89,18 @@ ESCAPES = [
     "result = type(1).mro()",
     "e = None\ntry:\n    1/0\nexcept Exception as exc:\n    e = exc\nresult = e.__traceback__",
     "match 1:\n    case int(__class__=c):\n        result = c",
+    "result = f'{json.dumps.__globals__}'",
+    "result = (lambda: 0).__code__",
+    "async def f():\n    pass\nresult = f().cr_frame",
+    "result = '{x.__class__}'.format_map({'x': 1})",
+    "result = list(map(str.format, ['{0.__class__}'], [1]))",
+    "result = getattr(1, '__cla' + 'ss__')",
+    "result = vars(json)",
+    "result = globals()",
+    "result = open('/etc/passwd').read()",
+    "result = eval('1')",
+    "global __builtins__\nresult = __builtins__",
+    "class A:\n    pass\nresult = A",
 ]
 
 
