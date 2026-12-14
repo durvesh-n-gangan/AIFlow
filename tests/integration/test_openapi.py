@@ -85,6 +85,7 @@ def test_real_responses_match_the_schema(schema, api_client, client, user, crede
     check(api_client.post("/api/budgets/", {"monthly_limit_usd": -1}, format="json"), "post", "/api/budgets/")
     check(api_client.get("/api/runs/999999/"), "get", "/api/runs/{id}/")
     check(api_client.get("/api/runs/?workflow=abc"), "get", "/api/runs/")  # 400 FieldErrors
+    check(api_client.get("/api/runs/?cursor=garbage"), "get", "/api/runs/")  # 404 Error
 
     public = f"/api/run/{wf.uuid}/"
     check(client.get(public, **key), "get", "/api/run/{workflow_uuid}/")

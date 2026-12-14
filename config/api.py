@@ -70,6 +70,8 @@ def document_errors(result, generator, request, public):
             add(responses, "403", "Not signed in, or not allowed.", error)
             if "{" in path:
                 add(responses, "404", "No such object in your account.", error)
+            if "cursor" in queries:
+                add(responses, "404", "Invalid cursor.", error)
             for code, response in responses.items():
                 response["description"] = response.get("description") or _REASONS.get(code, "Success.")
     return result
