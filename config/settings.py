@@ -236,7 +236,8 @@ HUEY = {
     "name": "aiflow",
     "filename": str(DATA_DIR / "huey.sqlite3"),
     "immediate": TASKS_EAGER,
-    "consumer": {"workers": int(env("HUEY_WORKERS", "2")), "periodic": True},
+    # max_delay: an idle worker looks for new runs at least once a second (huey's default is 10)
+    "consumer": {"workers": int(env("HUEY_WORKERS", "2")), "periodic": True, "max_delay": 1.0},
 }
 
 # --- Email (Notification block). Console backend by default.
