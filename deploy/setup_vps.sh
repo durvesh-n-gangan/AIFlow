@@ -76,10 +76,10 @@ fi
 
 echo "==> [4/7] Database + static files"
 cd "$APP_DIR"
+chown -R aiflow:aiflow "$APP_DIR"  # before the app user runs anything: it must read .env and create data/
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py migrate -v 0
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py collectstatic -v 0 --noinput
 sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py seed_templates >/dev/null || true
-chown -R aiflow:aiflow "$APP_DIR"
 
 if ! sudo -u aiflow "$APP_DIR/venv/bin/python" manage.py shell -c \
     "from django.contrib.auth import get_user_model as g; import sys; sys.exit(0 if g().objects.filter(is_superuser=True).exists() else 1)"; then

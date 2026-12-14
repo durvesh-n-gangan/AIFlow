@@ -7,6 +7,8 @@ cd /opt/aiflow
 case "${1:-web}" in
   web)
     python manage.py migrate -v 0
+    # at start, not in the image: the data volume would keep hiding a new version's files
+    python manage.py collectstatic --noinput -v 0
     python manage.py seed_templates >/dev/null 2>&1 || true
     exec gunicorn config.wsgi:application \
         --bind 0.0.0.0:8000 --workers "${WEB_WORKERS:-3}" --worker-class gthread --threads "${WEB_THREADS:-4}" --timeout 180 \
