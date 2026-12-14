@@ -150,3 +150,13 @@ def test_server_log_lines_are_masked():
     line = JsonFormatter().format(record)
     assert "live-token-123" not in line
     assert json.loads(line)["msg"].startswith("Too Many Requests")
+
+
+def test_masking_keeps_log_lines_valid_json():
+    from config.logging import JsonFormatter
+
+    record = logging.LogRecord("aiflow", logging.ERROR, __file__, 1,
+                               'fetch "https://x.test/?token=abc123def" failed', (), None)
+    record.status_code = 502
+    payload = json.loads(JsonFormatter().format(record))
+    assert payload["msg"] == f'fetch "https://x.test/?token={MASK}" failed' and payload["status_code"] == 502

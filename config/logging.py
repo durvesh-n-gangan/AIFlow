@@ -30,4 +30,6 @@ class JsonFormatter(logging.Formatter):
                 payload[key] = value
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
-        return redact(json.dumps(payload, default=str))
+        # mask the values, not the finished line: that could eat an escaping backslash
+        masked = {k: v if v is None or isinstance(v, (bool, int, float)) else redact(v) for k, v in payload.items()}
+        return json.dumps(masked)
