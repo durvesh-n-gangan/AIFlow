@@ -61,10 +61,29 @@ for every test (`conftest.py`), so tests never call a real AI API.
 | `tests/unit/` | pure functions, blocks with a fake `Services`, serializers |
 | `tests/integration/` | engine runs end to end, API endpoints, budgets, KB |
 | `tests/security/` | SSRF, path traversal, authorisation matrix, throttling, sandbox |
-| `tests/e2e/` | Playwright journeys (`pytest -m e2e`, needs `playwright install chromium`) |
+| `tests/e2e/` | Playwright journeys in a real browser (see below) |
 
 Build graphs with `tests/factories.py` helpers (`input_node`, `output_node`,
 `node`, `edge`, `build_workflow`, `run_sync`) — they use the real port keys.
+
+## Browser journeys
+
+```bash
+.venv/bin/playwright install chromium    # once
+.venv/bin/python -m pytest -m e2e        # add --headed --slowmo 300 to watch
+```
+
+A plain `pytest` leaves them out. They start the web server and the worker as
+separate processes with `DEBUG=false` and a throwaway data folder
+(`tests/e2e/settings.py`), and send model calls to a local stub. A journey also
+fails when a page throws or the content policy blocks something.
+
+- Use the `account`, `credential` and `pipeline` fixtures for set-up, and the
+  page itself for what the journey is about. No ORM calls.
+- Pages poll and redraw themselves: wait with `expect(...)`, never with a sleep.
+- After a failure in CI, download the trace and open it with `playwright show-trace`.
+
+Before a release, follow [`RELEASE.md`](RELEASE.md).
 
 ## Migrations
 

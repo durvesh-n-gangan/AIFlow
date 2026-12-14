@@ -4,7 +4,7 @@
 DJANGO_SETTINGS_MODULE = "config.settings"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-addopts = "-p no:cacheprovider --strict-markers"
+addopts = "-p no:cacheprovider --strict-markers -m 'not e2e'"  # browser journeys: pytest -m e2e
 timeout = 60
 markers = [
     "e2e: browser journeys (need playwright + a live server)",

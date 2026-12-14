@@ -10,3 +10,4 @@ freezegun>=1.5
 ruff>=0.6
 import-linter>=2.1
 pip-audit>=2.7
+pytest-playwright>=0.7
