@@ -13,6 +13,11 @@ authenticated by its secret URL.
 - `FieldErrors`: `{"field": ["message", ...]}` when a request body or query parameter
   fails validation; `non_field_errors` holds problems that belong to no single field.
 
+**Limits.** `429` means a rate limit or, for a deployed pipeline, too many active runs. Wait for
+the number of seconds in `Retry-After`.
+
+**Files.** Upload with `POST /api/runs/upload/` and pass the object it returns as the input value.
+
 **Pagination.** `GET /api/runs/` returns `{next, previous, results}`. Follow the `next` and
 `previous` URLs as they are; cursors are opaque.
 """

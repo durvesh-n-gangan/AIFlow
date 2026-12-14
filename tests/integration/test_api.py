@@ -339,6 +339,12 @@ def test_pages_render_for_owner_and_404_for_others(client, user, other_user):
     assert client.get(f"/pipelines/{wf.uuid}/edit/").status_code == 404
 
 
+@pytest.mark.parametrize("password", ["password123", "carolcarol1"])
+def test_signup_rejects_guessable_passwords(client, password):
+    resp = client.post("/signup/", {"username": "carolcarol", "password1": password, "password2": password})
+    assert resp.status_code == 200 and resp.context["form"].errors
+
+
 def test_signup_flow(client, settings):
     settings.AIFLOW = {**settings.AIFLOW, "ALLOW_SIGNUP": True}
     assert client.get("/signup/").status_code == 200

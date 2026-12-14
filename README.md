@@ -168,15 +168,28 @@ document is at `/api/schema/`. Errors are `{"detail": "…"}`, or
 
 ## Security caveats (read before exposing to the internet)
 
-- This is a **single-trust-domain** app: anyone with an account can reach any
-  URL via the HTTP block and run code via the Code block. The Code block uses
+- This is a **single-trust-domain** app: anyone with an account can call any
+  public URL via the HTTP block and run code via the Code block. The Code block uses
   a statically checked, restricted namespace (no imports, no private/dunder
   attributes) — defence in depth, **not** a real sandbox. With `DEBUG=false`,
   both open signup (`ALLOW_SIGNUP`) and the Code block (`ENABLE_CODE_BLOCK`)
   are **off by default**; never enable both on a public site.
-- Set a real `CREDENTIAL_ENCRYPTION_KEY` before storing provider keys: with
-  the unset default, a derived key is used and a copied database is easier to
-  decrypt. Losing the key orphans all stored credentials.
+- With `DEBUG=false` the app **won't start** (`migrate` and the worker stop)
+  with the development `SECRET_KEY`, no `CREDENTIAL_ENCRYPTION_KEY`,
+  `TASKS_EAGER=true`, or signup and the Code block both on. If you already
+  stored credentials without an encryption key, set it to your current
+  `SECRET_KEY` to keep them readable. Losing the key orphans them all.
+- Pipelines **can't reach private addresses** (localhost, your LAN, cloud
+  metadata), because webhook and API callers can influence the URLs they call.
+  For a local Ollama or another internal service set
+  `ALLOW_PRIVATE_NETWORK=true`; it is on by default only with `DEBUG=true`.
+- A credential is only sent to its **allowed hosts**. Provider keys default to
+  the provider's own host; “Custom API” credentials must list theirs.
+- Uploaded and generated files need their owner's session, or the API key of
+  the pipeline that made them (`/api/files/<id>/`).
+- API keys, webhooks, users and sign-ins are rate-limited, and one pipeline
+  takes at most `MAX_CONCURRENT_RUNS` runs at once from outside callers; beyond
+  that they get a `429` with `Retry-After`. See `.env.example` for the values.
 - Webhook URLs are bearer secrets — anyone with the URL can trigger (and pay
   for) runs. Rotate from the Deploy panel if leaked.
 - Costs in the dashboard are **estimates** from `usage/pricing.py` (editable,

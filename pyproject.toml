@@ -64,6 +64,14 @@ forbidden_modules = ["execution", "pipelines", "usage", "accounts", "templates_l
                      "connectors.models", "knowledge_base.models", "knowledge_base.views"]
 
 [[tool.importlinter.contracts]]
+name = "outbound HTTP goes through config.outbound (SSRF guard)"
+type = "forbidden"
+source_modules = ["accounts", "blocks", "connectors", "execution", "frontend", "knowledge_base", "pipelines",
+                  "templates_library", "usage"]
+forbidden_modules = ["requests", "urllib3"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "the engine is internal to execution"
 type = "forbidden"
 source_modules = ["accounts", "blocks", "config", "connectors", "core", "frontend", "knowledge_base",

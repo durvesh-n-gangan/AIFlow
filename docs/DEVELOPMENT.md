@@ -42,6 +42,18 @@ for every test (`conftest.py`), so tests never call a real AI API.
 - Views answer with DRF's `{"detail": "..."}` shape.
 - Never put tracebacks or secrets into `Run.error` (it is returned to API callers).
 
+## Security rules
+
+- Outbound HTTP goes through `ctx.http()` in blocks and `config.outbound.request()`
+  elsewhere, never `requests` (import-linter enforces it). Pass `allowed_hosts`
+  whenever the request carries a secret.
+- Files are opened by id with `ctx.open_file()`. Never build a path from a value
+  that came out of a run.
+- A view outside DRF has no rate limit of its own: call `config.throttling.throttled()`.
+- Inline scripts need `<script nonce="{{ request.csp_nonce }}">`; `on…=` attributes
+  don't run.
+- Text that can contain a secret goes through `services.redact()` before it is stored.
+
 ## Tests
 
 | Folder | What |
