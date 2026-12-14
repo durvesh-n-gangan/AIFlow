@@ -1,4 +1,6 @@
 """Step 0: the harness itself is isolated and the factories are sound."""
+import os
+
 import pytest
 from django.conf import settings
 from django.db import connection
@@ -11,7 +13,9 @@ from tests.factories import CredentialFactory, build_workflow, edge, input_node,
 def test_settings_isolated():
     assert settings.TASKS_EAGER is True
     assert settings.HUEY["immediate"] is True
-    assert settings.DATABASES["default"]["ENGINE"].endswith("sqlite3")
+    # DATABASE_URL is blanked; only AIFLOW_TEST_DATABASE_URL may choose another database
+    expected = "postgresql" if os.environ.get("AIFLOW_TEST_DATABASE_URL") else "sqlite3"
+    assert settings.DATABASES["default"]["ENGINE"].endswith(expected)
     # pytest-django swaps in a throwaway test database, never data/db.sqlite3
     assert "data/db.sqlite3" not in str(connection.settings_dict["NAME"])
 
