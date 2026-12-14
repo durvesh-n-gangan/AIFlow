@@ -72,6 +72,7 @@ def document_errors(result, generator, request, public):
                 add(responses, "404", "No such object in your account.", error)
             if "cursor" in queries:
                 add(responses, "404", "Invalid cursor.", error)
+            add(responses, "429", "Too many requests; wait for Retry-After seconds.", error)
             for code, response in responses.items():
                 response["description"] = response.get("description") or _REASONS.get(code, "Success.")
     return result

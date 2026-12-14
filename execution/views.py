@@ -20,12 +20,13 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from config.api import ErrorSerializer, int_query_param
+from config.throttling import throttled, too_many
 
 from .files import confined, save_run_file
 from .models import Run, RunFile
 from .openapi import input_contract, pipeline_openapi
 from .serializers import RunDetailSerializer, RunListSerializer
-from .services import cancel_run, enqueue_run, resolve_waiting_step, start_run
+from .services import RunLimitReached, cancel_run, enqueue_run, resolve_waiting_step, start_run
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
@@ -192,7 +193,7 @@ def _find_key(workflow_id, raw):
 
 def _authed_workflow(request, workflow_uuid, allow_query_key=True):
     """Resolve workflow + validate X-API-Key. Returns ((workflow, key), None)
-    or (None, JsonResponse error)."""
+    or (None, JsonResponse error); calls count towards the key's rate limit."""
     from pipelines.models import Workflow
 
     workflow = Workflow.objects.filter(uuid=workflow_uuid).first()
@@ -208,6 +209,9 @@ def _authed_workflow(request, workflow_uuid, allow_query_key=True):
     key = _find_key(workflow.id, raw)
     if key is None:
         return None, JsonResponse({"detail": "Invalid API key."}, status=403)
+    limited = throttled("public_run", key.pk, request)
+    if limited:
+        return None, limited
     key.via_query = via_query
     key.last_used = timezone.now()
     key.save(update_fields=["last_used"])
@@ -252,6 +256,10 @@ def _validation_error(workflow):
     return None
 
 
+def _busy():
+    return too_many("This pipeline already has its maximum number of active runs. Try again shortly.", 10)
+
+
 def _public_run(request, workflow, key):
     if request.method == "GET":
         return JsonResponse({
@@ -270,8 +278,11 @@ def _public_run(request, workflow, key):
     if invalid:
         return invalid
 
-    run = start_run(workflow.user, workflow, mode="api", inputs=body,
-                    triggered_by=f"api:{key.prefix}")
+    try:
+        run = start_run(workflow.user, workflow, mode="api", inputs=body,
+                        triggered_by=f"api:{key.prefix}")
+    except RunLimitReached:
+        return _busy()
 
     if request.GET.get("sync") in ("1", "true", "yes"):
         deadline = time.monotonic() + settings.AIFLOW.get("SYNC_RUN_TIMEOUT", 120)
@@ -306,6 +317,9 @@ def webhook_trigger(request, token):
         "workflow", "workflow__user").first()
     if hook is None:
         return JsonResponse({"detail": "Unknown or disabled webhook."}, status=404)
+    limited = throttled("webhook", hook.pk, request)
+    if limited:
+        return limited
 
     if (request.content_type or "").startswith("application/json"):
         try:
@@ -320,8 +334,11 @@ def webhook_trigger(request, token):
     if invalid:
         return invalid
 
-    run = start_run(hook.workflow.user, hook.workflow, mode="webhook",
-                    inputs=payload, triggered_by="webhook")
+    try:
+        run = start_run(hook.workflow.user, hook.workflow, mode="webhook",
+                        inputs=payload, triggered_by="webhook")
+    except RunLimitReached:
+        return _busy()
     run.refresh_from_db(fields=["status"])
     return JsonResponse(
         {"run_id": run.id, "uuid": str(run.uuid), "status": run.status}, status=202)

@@ -115,6 +115,24 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many requests, or the pipeline has its maximum number of active runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }

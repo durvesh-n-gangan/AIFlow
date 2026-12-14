@@ -117,10 +117,15 @@ def _schemas(inputs, outputs) -> dict:
     }
 
 
+_LIMITED = {
+    **_json(_ref("Error"), "Too many requests, or the pipeline has its maximum number of active runs."),
+    "headers": {"Retry-After": {"description": "Seconds to wait.", "schema": {"type": "integer"}}},
+}
 _AUTH_ERRORS = {
     "401": _json(_ref("Error"), "Missing X-API-Key header."),
     "403": _json(_ref("Error"), "The key is not valid for this pipeline."),
     "404": _json(_ref("Error"), "Unknown pipeline."),
+    "429": _LIMITED,
 }
 
 
@@ -235,7 +240,7 @@ def add_public_endpoints(result, generator, request, public):
                                             "application/x-www-form-urlencoded": {"schema": any_object}}},
                 "responses": {"202": _json(_ref("RunAccepted"), "Run accepted."),
                               "400": _json(_ref("Error"), "Invalid JSON, or the pipeline has errors."),
-                              "404": _json(_ref("Error"), "Unknown or disabled webhook.")},
+                              "404": _json(_ref("Error"), "Unknown or disabled webhook."), "429": _LIMITED},
             },
         },
     })

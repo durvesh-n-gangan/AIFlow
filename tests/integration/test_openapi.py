@@ -160,7 +160,7 @@ def test_pipeline_document_describes_the_runtime_contract(user):
     assert inputs["properties"]["strict"]["default"] is False
     assert set(doc["components"]["schemas"]["Outputs"]["properties"]) == {"answer", "sources"}
     post = doc["paths"][f"/api/run/{FIXED_UUID}/"]["post"]
-    assert set(post["responses"]) == {"200", "202", "207", "400", "401", "403", "404"}
+    assert set(post["responses"]) == {"200", "202", "207", "400", "401", "403", "404", "429"}
 
 
 def test_required_input_agrees_with_what_the_engine_accepts(client, api_client, user):

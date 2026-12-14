@@ -93,6 +93,13 @@ def fake_resolver(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    from django.core.cache import cache
+
+    cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_vector_cache():
     from knowledge_base import vector_store
 

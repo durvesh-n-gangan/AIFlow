@@ -4,10 +4,12 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerSplitView
 
 from config.health import healthz
+from config.throttling import limit_logins
 from execution import views as execution_views
 
 urlpatterns = [
     path("healthz", healthz, name="healthz"),
+    path("admin/login/", limit_logins(admin.site.login)),  # before admin.site.urls, to take its place
     path("admin/", admin.site.urls),
     path("api/schema/", SpectacularAPIView.as_view(), name="api-schema"),
     path("api/docs/", login_required(SpectacularSwaggerSplitView.as_view(url_name="api-schema")), name="api-docs"),

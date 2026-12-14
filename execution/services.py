@@ -9,6 +9,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Max
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
@@ -19,27 +20,44 @@ log = logging.getLogger("aiflow.engine")
 sched_log = logging.getLogger("aiflow.schedules")
 
 
+ACTIVE = ["queued", "running", "cancel_requested"]  # waiting runs hold no worker
+EXTERNAL_MODES = ("api", "webhook")
+
+
+class RunLimitReached(Exception):
+    """The pipeline already has as many active runs as the server allows."""
+
+
 def snapshot_workflow(workflow) -> dict:
     return workflow.graph()
 
 
 def start_run(user, workflow, *, mode="manual", inputs=None, triggered_by="",
               parent_run=None) -> Run:
-    """Create a Run and hand it to the task layer."""
+    """Create a Run and hand it to the task layer. Raises RunLimitReached when
+    an API or webhook caller would exceed MAX_CONCURRENT_RUNS."""
     from .engine import _jsonable  # local import to avoid cycles
 
-    run = Run.objects.create(
-        workflow=workflow,
-        workflow_name=workflow.name,
-        user=user,
-        status="queued",
-        mode=mode,
-        triggered_by=triggered_by[:200],
-        parent_run=parent_run,
-        graph=snapshot_workflow(workflow),
-        inputs=_jsonable(inputs or {}),
-    )
-    enqueue_run(run.id)
+    with transaction.atomic():
+        if mode in EXTERNAL_MODES:
+            # Lock the pipeline so two callers can't both take the last slot
+            # (SQLite has no row locks, but its transactions already take turns).
+            type(workflow).objects.select_for_update().get(pk=workflow.pk)
+            if Run.objects.filter(workflow=workflow, status__in=ACTIVE).count() >= \
+                    settings.AIFLOW["MAX_CONCURRENT_RUNS"]:
+                raise RunLimitReached
+        run = Run.objects.create(
+            workflow=workflow,
+            workflow_name=workflow.name,
+            user=user,
+            status="queued",
+            mode=mode,
+            triggered_by=triggered_by[:200],
+            parent_run=parent_run,
+            graph=snapshot_workflow(workflow),
+            inputs=_jsonable(inputs or {}),
+        )
+    enqueue_run(run.id)  # outside the transaction: in eager mode this executes the whole run
     return run
 
 

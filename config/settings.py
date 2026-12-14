@@ -173,6 +173,9 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
     + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.ApiThrottle"],  # rates: AIFLOW["THROTTLE_RATES"]
+    # How many proxies to trust for the client address; without one, X-Forwarded-For is forgeable.
+    "NUM_PROXIES": 1 if env_bool("BEHIND_PROXY", False) else 0,
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
@@ -200,6 +203,16 @@ SPECTACULAR_SETTINGS = {
         "RunModeEnum": "execution.models.Run.MODE",
         "RunStepStatusEnum": "execution.models.RunStep.STATUS",
         "DocumentStatusEnum": "knowledge_base.models.Document.STATUSES",
+    },
+}
+
+# --- Cache: holds the rate-limit counters, so in production every web process
+# must share it. Files under data/ do that without extra infrastructure.
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"} if DEBUG else {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": DATA_DIR / "cache",
+        "OPTIONS": {"MAX_ENTRIES": 10000},  # the default (300) would evict live counters
     },
 }
 
@@ -247,6 +260,16 @@ AIFLOW = {
     # Behind nginx: the internal location that maps to MEDIA_ROOT, so nginx sends
     # files after the app has checked access. Empty = the app streams them.
     "X_ACCEL_PREFIX": env("X_ACCEL_PREFIX", ""),
+    # Requests allowed per API key, webhook, signed-in user, and (login) client
+    # address + user name. Empty = no limit.
+    "THROTTLE_RATES": {
+        "public_run": env("THROTTLE_PUBLIC_RUN", "60/min"),
+        "webhook": env("THROTTLE_WEBHOOK", "60/min"),
+        "api": env("THROTTLE_API", "600/min"),
+        "login": env("THROTTLE_LOGIN", "5/min"),
+    },
+    # Queued + running runs one pipeline may have before API and webhook callers get a 429.
+    "MAX_CONCURRENT_RUNS": int(env("MAX_CONCURRENT_RUNS", "10")),
     "STEP_IO_TRUNCATE": int(env("STEP_IO_TRUNCATE", "20000")),  # chars stored per value
     # A running run with no step progress for this long is marked failed by
     # the worker's reaper (crashed/killed worker, gunicorn timeout in eager mode).
