@@ -1,5 +1,7 @@
 # AIFlow
 
+<a href="https://durvesh-n-gangan.github.io/durvesh-n-gangan/#repo=AIFlow"><img src="https://durvesh-n-gangan.github.io/durvesh-n-gangan/assets/gitworld/cards/AIFlow.svg" alt="AIFlow's building in my GitHub city, with a window for each day of commits" width="420"></a>
+
 A self-hosted, low-code platform for building AI pipelines. Drag blocks onto a
 canvas, wire them together, run them — in the browser, as an authenticated
 JSON API, from a webhook, or on a cron schedule. Bring your own API keys for
