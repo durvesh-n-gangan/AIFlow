@@ -34,7 +34,9 @@ class OpenAIProvider(Provider):
         return config.get("base_url") or self.default_base_url
 
     def _headers(self, secret, config):
-        headers = {"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if secret:
+            headers["Authorization"] = f"Bearer {secret}"
         if config.get("organization"):
             headers["OpenAI-Organization"] = config["organization"]
         return headers
@@ -125,7 +127,8 @@ class OpenAICompatibleProvider(OpenAIProvider):
         return base.rstrip("/")
 
 
-def _preset(pid, plabel, base, chat, embed=None, caps=None, docs=""):
+def _preset(pid, plabel, base, chat, embed=None, caps=None, docs="", secret_required=True):
+    key_label = "API key" if secret_required else "API key (optional)"
     return type(
         f"{pid.title()}Provider",
         (OpenAIProvider,),
@@ -138,6 +141,8 @@ def _preset(pid, plabel, base, chat, embed=None, caps=None, docs=""):
             "chat_models": chat,
             "embed_models": embed or [],
             "image_models": [],
+            "secret_required": secret_required,
+            "credential_fields": [{"key": "api_key", "label": key_label, "secret": True}],
         },
     )
 
@@ -160,4 +165,5 @@ HuggingFaceProvider = _preset("huggingface", "Hugging Face (Inference)", "https:
                               ["meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen2.5-72B-Instruct"],
                               docs="https://huggingface.co/settings/tokens")
 OllamaProvider = _preset("ollama", "Ollama (local)", "http://localhost:11434/v1",
-                         ["llama3.2", "qwen2.5", "mistral"], caps={"chat", "embed"})
+                         ["llama3.2", "qwen2.5", "mistral"], caps={"chat", "embed"},
+                         secret_required=False)

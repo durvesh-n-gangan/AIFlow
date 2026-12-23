@@ -146,7 +146,7 @@ class Ctx:
             hosts = provider.auth_hosts(config)
             if hasattr(provider, "apply_auth"):
                 provider.apply_auth(secret, config, headers, params)
-            else:
+            elif secret:
                 headers.setdefault("Authorization", f"Bearer {secret}")
         try:
             return outbound.request(method, url, headers=headers, params=params, allowed_hosts=hosts,
