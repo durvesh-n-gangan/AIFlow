@@ -165,6 +165,19 @@ def test_custom_api_auth(config, header, param):
     assert CustomAPIProvider().ping("s3", {}) is True
 
 
+@responses.activate
+def test_ollama_without_a_key_sends_no_authorization_header(settings):
+    settings.AIFLOW = {**settings.AIFLOW, "ALLOW_PRIVATE_NETWORK": True}
+    url = "http://localhost:11434/v1/chat/completions"
+    responses.add(responses.POST, url, json={"choices": [{"message": {"content": "hi"}}], "usage": {}})
+    ollama = get_provider("ollama")
+    for secret in ("", "k"):  # some people put a proxy with a key in front of it
+        assert ollama.chat(secret, {}, "m", [{"role": "user", "content": "x"}], {})["text"] == "hi"
+    assert "Authorization" not in responses.calls[0].request.headers
+    assert responses.calls[1].request.headers["Authorization"] == "Bearer k"
+    assert "optional" in ollama.meta()["credential_fields"][0]["label"]
+
+
 def test_base_provider_defaults_and_registry():
     p = Provider()
     for call in (lambda: p.chat("k", {}, "m", [], {}), lambda: p.embed("k", {}, "m", []),

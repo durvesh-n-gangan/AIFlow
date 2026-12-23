@@ -55,9 +55,10 @@ class CredentialSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        if self.instance is None and not (attrs.get("secret") or "").strip():
-            raise serializers.ValidationError({"secret": "An API key / secret is required."})
         provider = attrs.get("provider") or getattr(self.instance, "provider", "")
+        secret = (attrs.get("secret") or "").strip() or getattr(self.instance, "secret", "")
+        if not secret and PROVIDERS[provider].secret_required:
+            raise serializers.ValidationError({"secret": "An API key / secret is required."})
         if (provider == "custom_api" and (self.instance is None or "config" in attrs)
                 and not (attrs.get("config") or {}).get("allowed_hosts")):
             raise serializers.ValidationError(

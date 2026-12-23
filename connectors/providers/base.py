@@ -33,6 +33,7 @@ class Provider:
     docs_url = ""
     # Form fields shown when adding a credential. `secret=True` -> encrypted.
     credential_fields = [{"key": "api_key", "label": "API key", "secret": True}]
+    secret_required = True  # False: works without a key, e.g. a server on this machine
     capabilities = set()  # subset of {"chat", "embed", "vision", "image", "http"}
     chat_models = []
     embed_models = []

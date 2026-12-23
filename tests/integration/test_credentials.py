@@ -66,6 +66,17 @@ def test_create_requires_secret_and_known_provider(api_client):
     assert resp.status_code == 400 and "provider" in resp.json()
 
 
+def test_ollama_needs_no_key(api_client):
+    resp = api_client.post("/api/credentials/", {"name": "local", "provider": "ollama"}, format="json")
+    assert resp.status_code == 201, resp.content
+    assert resp.json()["secret_set"] is False and resp.json()["hint"] == ""
+    url = f"/api/credentials/{resp.json()['id']}/"
+    assert api_client.patch(url, {"name": "renamed"}, format="json").status_code == 200
+    # turning it into a provider that does need a key must ask for one
+    assert "secret" in api_client.patch(url, {"provider": "openai"}, format="json").json()
+    assert api_client.patch(url, {"provider": "openai", "secret": "sk-abcdef"}, format="json").status_code == 200
+
+
 def test_blank_secret_on_update_keeps_existing(api_client, credential):
     resp = api_client.patch(f"/api/credentials/{credential.id}/", {"secret": "", "name": "renamed"}, format="json")
     assert resp.status_code == 200
